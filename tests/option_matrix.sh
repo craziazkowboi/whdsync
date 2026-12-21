@@ -25,7 +25,10 @@ for t in 7z unar unlzx; do cp "$MOCK/lha" "$MOCK/$t"; done
 ROOT_P="$(cd "$ROOT" && pwd -P)"
 cat > "$MOCK/wget" << M
 #!/usr/bin/env bash
-for a in "\$@"; do [ "\$a" = "--spider" ] && exit 0; done
+for a in "\$@"; do case "\$a" in
+  --version) echo "GNU Wget 1.21.4 built on mock."; exit 0 ;;   # update.sh insists on GNU Wget 1.x
+  --help) echo "  --retr-symlinks"; exit 0 ;;
+  --spider) exit 0 ;; esac; done
 rel="\$(pwd -P)"; rel="\${rel#$ROOT_P/}"; rel="\${rel#downloads/}"
 [ -d "$SERVER/\$rel" ] || exit 0
 log=""; prev=""; for a in "\$@"; do case "\$prev" in -a|-o) log="\$a";; esac; prev="\$a"; done
@@ -39,7 +42,7 @@ printf '#!/bin/sh\n[ "$1" = "-V" ] && echo "detox 3.0.1"\nexit 0\n' > "$MOCK/det
 printf '#!/usr/bin/env bash\ncase "$1" in -l) cat "%s/ct" 2>/dev/null;; -) cat > "%s/ct";; esac\n' "$T" "$T" > "$MOCK/crontab"
 chmod +x "$MOCK"/*; mkdir -p "$T/thisbash"; ln -sf "$BASH" "$T/thisbash/bash"
 export PATH="$T/thisbash:$MOCK:$PATH"
-add() { mkdir -p "$SERVER/$(dirname "$1")"; echo a > "$SERVER/$1"; }
+add() { mkdir -p "$SERVER/$(dirname "$1")"; echo "xx-lh5-a" > "$SERVER/$1"; }
 for a in WHDLoad/Games/A/Alpha_v1.0.lha WHDLoad/Games/Z/Zool_v1.0_AGA.lha WHDLoad/Games/G/Gamma_v1.0_De.lha \
          WHDLoad/Demos/D/Demo_v1.0.lha WHDLoad/Magazines/M/Mag_v1.0.lha HD_Loaders/Games/R/Rise_v1.1_CD32_HD.lha JST/Games/J/Jst_v1.0.lha; do add "$a"; done
 for s in AGA ECS RTG AGA_Laced ECS_Laced CD32 art; do mkdir -p "$ROOT/artwork/iGame_$s/Covers/Games/A/Alpha"; echo "$s" > "$ROOT/artwork/iGame_$s/Covers/Games/A/Alpha/iGame.iff"; done
@@ -203,6 +206,9 @@ for o in "" --ffs --pfs --skipchk --no-detox --skip-variant-sort --custom "--ffs
 done
 tt "0|2" "update.sh" ./update.sh
 tt "0|2|3" "update.sh --dry-run" ./update.sh --dry-run
+tt "0" "update.sh --check" ./update.sh --check
+tt "0" "start.sh --check-server" ./start.sh --check-server
+tt "0|1" "doctor.sh --offline" ./doctor.sh --offline
 for q in --aga --ecs --rtg "--ecs-laced --no-detox" "--set CD32" "--aga --skip-update" "--aga -d qout"; do
   # shellcheck disable=SC2086
   tt "0|2" "quick.sh $q" ./quick.sh $q

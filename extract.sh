@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# retroplay-suite: 2026.11.15.1   (every script in the set must carry the same stamp)
+# retroplay-suite: 2026.12.22.2   (every script in the set must carry the same stamp)
 # Remember where the user ran this from, before any cd: retroplay.conf is
 # looked for there first (see lib.sh).
 RP_INVOKED_FROM="${RP_INVOKED_FROM:-$PWD}"; export RP_INVOKED_FROM
@@ -294,6 +294,13 @@ offer_install_pkg() {
 missing=()
 for tool in lha unlzx 7z unar; do
     if ! command -v "$tool" >/dev/null 2>&1; then
+        # unlzx has no package and only matters for the few .lzx archives,
+        # which unar can usually open too. all.sh says "will be skipped" and
+        # carries on; stopping here instead ended the whole build.
+        if [ "$tool" = unlzx ]; then
+            [ "$CALLED_FROM_ALL" -eq 1 ] || echo "Note: unlzx is not installed - .lzx archives will be tried with unar instead (./setup.sh can build unlzx)."
+            continue
+        fi
         missing+=("$tool")
     fi
 done
@@ -653,7 +660,7 @@ NICE_PREFIX="$(rp_nice_prefix)"
 # Absolute member paths are not tested for here: lha (lhasa), unar and 7z all
 # turn /x into x when extracting, and the tree is checked as a whole
 # afterwards (rp_layout_problems in all.sh).
-extract_contained() {   # <archive> <dest letter folder> <ext>  -> 0 ok, 1 failed, 3 refused
+extract_contained() {   # <archive> <dest letter folder> <ext>  -> 0 ok, 1 failed, 3 refused, 4 empty
     local arc="$1" dest="$2" ext="$3" xdir stage rc esc e name
     xdir="$(mktemp -d "$dest/.whdsync_x.$EXTRACT_RUN_PID.XXXXXX")" || return 1
     stage="$xdir/j/j/j/x"
@@ -671,6 +678,9 @@ extract_contained() {   # <archive> <dest letter folder> <ext>  -> 0 ok, 1 faile
              ! -path "$stage" ! -path "$stage/*" -print 2>/dev/null | head -1)"
     if [ -n "$esc" ]; then rm -rf -- "$xdir"; return 3; fi
     rp_prune_escaping_symlinks "$stage" >/dev/null 2>&1
+    # "Success" with nothing to show for it is a failure: lha exits 0 on a
+    # file that is not an archive, and the game would just quietly be missing.
+    if [ -z "$(find "$stage" -mindepth 1 -print 2>/dev/null | head -1)" ]; then rm -rf -- "$xdir"; return 4; fi
     for e in "$stage"/* "$stage"/.[!.]*; do
         [ -e "$e" ] || [ -L "$e" ] || continue
         name="${e##*/}"
@@ -750,6 +760,8 @@ for srcdir in "${dirs[@]}"; do
             if [ "$extract_rc" -ne 0 ]; then
                 if [ "$extract_rc" -eq 3 ]; then
                     printf 'FAILED: %s (format: %s) - REFUSED: it has entries that climb out of their folder (../)\n' "$abs_archive" "$ext" >>"$dir_log"
+                elif [ "$extract_rc" -eq 4 ]; then
+                    printf 'FAILED: %s (format: %s) - nothing in it: empty, or not really an archive\n' "$abs_archive" "$ext" >>"$dir_log"
                 elif [ "$extract_rc" -eq 124 ]; then
                     printf 'FAILED: %s (format: %s) - TIMED OUT after %ss\n' "$abs_archive" "$ext" "$TIMEOUT_SECS" >>"$dir_log"
                 else

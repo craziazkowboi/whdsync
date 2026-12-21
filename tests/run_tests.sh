@@ -59,7 +59,7 @@ arc=""; for a in "$@"; do case "$a" in *.lha|*.LHA|*.lzx|*.zip|*.part) arc="$a";
 if [ "${1:-}" = "t" ]; then grep -q CORRUPT "$arc" 2>/dev/null && exit 1; exit 0; fi
 case "${arc##*/}" in
     [Ii][Gg]ame_*.lha|TinyLauncher.lha)
-        layout="$(sed -n 1p "$arc")"; pack="$(sed -n 2p "$arc")"; pack="${pack%.lha}"
+        layout="$(sed -n 1p "$arc")"; layout="${layout#xx-lh5-}"; pack="$(sed -n 2p "$arc")"; pack="${pack%.lha}"
         case "$layout" in
             # one wrapping folder named like the archive, holding the categories
             A) mkdir -p "$pack/Games/A"; echo "$pack art" > "$pack/Games/A/iGame.iff" ;;
@@ -75,6 +75,9 @@ pat="$(cat "$(dirname "$0")/fail_pattern" 2>/dev/null)"
 [ -n "$pat" ] && case "$stem" in *"$pat"*) exit 1;; esac
 slow="$(cat "$(dirname "$0")/slow_pattern" 2>/dev/null)"
 [ -n "$slow" ] && case "$stem" in *"$slow"*) sleep 8;; esac
+# "unpacked" without error, but nothing came out of it
+hollow="$(cat "$(dirname "$0")/empty_pattern" 2>/dev/null)"
+[ -n "$hollow" ] && case "$stem" in *"$hollow"*) exit 0;; esac
 # A hostile archive: one member climbs four folders up (../../../../), the
 # way a tampered download could try to write beside the collections.
 evil="$(cat "$(dirname "$0")/evil_pattern" 2>/dev/null)"
@@ -90,10 +93,39 @@ for t in 7z unar unlzx; do cp "$MOCK/lha" "$MOCK/$t"; done
 ROOT_P="$(cd "$ROOT" && pwd -P)"   # physical path (e.g. macOS /var -> /private/var)
 cat > "$MOCK/wget" << EOF
 #!/usr/bin/env bash
+# (asked what it is: the scripts insist on GNU Wget 1.x)
+for a in "\$@"; do case "\$a" in
+    --version) echo "GNU Wget 1.21.4 built on mock."; exit 0 ;;
+    --help)    echo "       --retr-symlinks  when recursing, get linked-to files"; exit 0 ;;
+esac; done
 echo called >> "$MOCK/wget_calls"
+printf '%s\n' "\$*" >> "$MOCK/wget_args"
+log=""; prev=""; for a in "\$@"; do case "\$prev" in -a|-o) log="\$a";; esac; prev="\$a"; done
+url="\$prev"; host="\${url#*@}"; host="\${host%%/*}"
+echo "\$host" >> "$MOCK/hosts_tried"
+# A server that says no: \$MOCK/refuse_<host> holds "<wget exit> <its reply>".
+# With a number in \$MOCK/refuse_times it relents after that many refusals.
+if [ -s "$MOCK/refuse_\$host" ]; then
+    left="\$(cat "$MOCK/refuse_times" 2>/dev/null || echo 999)"
+    if [ "\$left" -gt 0 ]; then
+        [ -e "$MOCK/refuse_times" ] && echo \$((left - 1)) > "$MOCK/refuse_times"
+        read -r code reply < "$MOCK/refuse_\$host"
+        [ -n "\$log" ] && printf '%s\n' "\$reply" >> "\$log"
+        exit "\$code"
+    fi
+fi
+# Listings only (update.sh --dry-run): one .listing per folder, "ls -l" style.
+case " \$* " in *" -A "*)
+    name="\${url%/}"; name="\${name##*/}"; name="\${name#Commodore_Amiga_-_}"
+    src="$SERVER/\$(printf '%s' "\$name" | sed 's|_-_|/|g')"
+    [ -d "\$src" ] || exit 0
+    ( cd "\$src" && find . -type d ) | while IFS= read -r d; do
+        mkdir -p "\$d"; ( cd "\$src/\$d" && LC_ALL=C ls -ln ) > "\$d/.listing"; done
+    exit 0 ;;
+esac
 rel="\$(pwd -P)"; rel="\${rel#$ROOT_P/}"; rel="\${rel#downloads/}"
 [ -d "$SERVER/\$rel" ] || exit 0
-log=""; prev=""; for a in "\$@"; do case "\$prev" in -a|-o) log="\$a";; esac; prev="\$a"; done
+[ -e "$MOCK/leave_listing" ] && : > .listing      # real wget leaves these behind
 ( cd "$SERVER/\$rel" && find . -type f ) | while IFS= read -r f; do
     f="\${f#./}"
     # new, or re-published on the server (content differs): download it
@@ -122,7 +154,7 @@ ARTSRC="$T/artsrc"; mkdir -p "$ARTSRC"
 # text file: line 1 = internal layout (A = one wrapping folder, B = category
 # folders at the top, BAD = unexpected, CORRUPT = fails its check), line 2 =
 # the archive name.
-art_archive() { printf '%s\n%s\n' "$2" "$1" > "$ARTSRC/$1"; }
+art_archive() { printf 'xx-lh5-%s\n%s\n' "$2" "$1" > "$ARTSRC/$1"; }
 for sec in Covers Screens Titles; do
     art_archive "IGame_${sec}_AGA_Laced.lha" A
     art_archive "IGame_${sec}_AGA_LoRes.lha" B
@@ -188,7 +220,10 @@ mkdir -p "$T/thisbash"; ln -sf "$BASH" "$T/thisbash/bash"; export PATH="$T/thisb
 echo "Testing with bash $BASH_VERSION ($BASH)"
 
 # -------------------------------------------------------------- fixtures ---
-server_add() { setup mkdir -p "$SERVER/$(dirname "$1")"; echo "archive $1" > "$SERVER/$1" || setup false "write $1"; }
+# (Every .lha has its method, "-lh5-", at the same place near the start; the
+# scripts check for it, because lha itself is happy with a file that is no
+# archive at all. So the stand-ins have it too.)
+server_add() { setup mkdir -p "$SERVER/$(dirname "$1")"; echo "xx-lh5-archive $1" > "$SERVER/$1" || setup false "write $1"; }
 art() {   # art <SET> <Section> <Game>
     mkdir -p "$ROOT/artwork/iGame_$1/$2/Games/${3:0:1}/$3"
     echo "$1-$3" > "$ROOT/artwork/iGame_$1/$2/Games/${3:0:1}/$3/iGame.iff"
@@ -516,7 +551,7 @@ run partial4 ./all.sh --variants aga; st=$?
 check "next update downloads a fresh copy, which then installs fine" '[ "$st" -eq 0 ] && [ -n "$(game retro_aga BadGame)" ]'
 
 section "20. Re-published and partially downloaded files"
-echo "republished content" > "$SERVER/WHDLoad/Games/G/GoodGame_v1.0.lha"
+echo "xx-lh5-republished content" > "$SERVER/WHDLoad/Games/G/GoodGame_v1.0.lha"
 run republish ./all.sh --variants aga; st=$?
 check "a file re-published under the same name is downloaded AND processed" \
   '[ "$st" -eq 0 ] && grep -q "GoodGame_v1.0.lha" "$ROOT/logs/update.log" && [ -n "$(find "$ROOT/build/new_aga" -type d -name GoodGame)" ]'
@@ -704,25 +739,25 @@ check "--all-artwork installs every flavour, including TinyLauncher" \
   'has_art "$ROOT/artwork/iGame_ECS/laced/Titles/Games/A" && has_art "$ROOT/artwork/iGame_ECS/lores/Covers/Games/A" && [ -d "$ROOT/artwork/TinyLauncher" ]'
 
 section "30. Artwork: updates, refusals, local changes and rollback"
-printf 'A\nIGame_Covers_AGA_LoRes.lha\nnewer\n' > "$ARTSRC/IGame_Covers_AGA_LoRes.lha"
+printf 'xx-lh5-A\nIGame_Covers_AGA_LoRes.lha\nnewer\n' > "$ARTSRC/IGame_Covers_AGA_LoRes.lha"
 run artupd ./artwork_sync.sh --sync --for aga --yes; st=$?
 check "a newer archive for the tool's own pack installs straight over the old one" \
   '[ "$st" -eq 0 ] && has_art "$ROOT/artwork/iGame_AGA/lores/Covers/Games/A"'
 cp "$ROOT/artwork/iGame_ECS/lores/Covers/Games/A/iGame.iff" "$T/ecs_before.iff"
 cp "$ROOT/downloads/artwork_archive/IGame_Covers_ECS_LoRes.lha" "$T/ecs_cache_before.lha"
-printf 'CORRUPT\nIGame_Covers_ECS_LoRes.lha\nbroken\n' > "$ARTSRC/IGame_Covers_ECS_LoRes.lha"
+printf 'xx-lh5-CORRUPT\nIGame_Covers_ECS_LoRes.lha\nbroken\n' > "$ARTSRC/IGame_Covers_ECS_LoRes.lha"
 run artbad ./artwork_sync.sh --sync --for ecs --yes; st=$?
 check "a corrupt download is refused and the installed artwork is untouched" \
   '[ "$st" -ne 0 ] && cmp -s "$T/ecs_before.iff" "$ROOT/artwork/iGame_ECS/lores/Covers/Games/A/iGame.iff"'
 check "...and the good cached archive is kept, not replaced by the corrupt one" \
   'cmp -s "$T/ecs_cache_before.lha" "$ROOT/downloads/artwork_archive/IGame_Covers_ECS_LoRes.lha"'
-printf 'BAD\nIGame_Covers_ECS_LoRes.lha\nlayout\n' > "$ARTSRC/IGame_Covers_ECS_LoRes.lha"
+printf 'xx-lh5-BAD\nIGame_Covers_ECS_LoRes.lha\nlayout\n' > "$ARTSRC/IGame_Covers_ECS_LoRes.lha"
 run artbadlayout ./artwork_sync.sh --sync --for ecs --yes; st=$?
 check "an unexpected layout is refused, not guessed at" \
   '[ "$st" -ne 0 ] && cmp -s "$T/ecs_before.iff" "$ROOT/artwork/iGame_ECS/lores/Covers/Games/A/iGame.iff" && grep -q "unexpected layout" "$T/artbadlayout.log"'
 # iGame_AGA/ECS/RTG belong to the tool: always replaced, no backup kept
 echo "will be replaced" > "$ROOT/artwork/iGame_RTG/Covers/STALE.txt"
-printf 'A\nIGame_Covers_RTG.lha\nnewer\n' > "$ARTSRC/IGame_Covers_RTG.lha"
+printf 'xx-lh5-A\nIGame_Covers_RTG.lha\nnewer\n' > "$ARTSRC/IGame_Covers_RTG.lha"
 run artowned ./artwork_sync.sh --sync --for rtg --yes
 check "the tool's own packs are replaced outright, not called 'changed by you'" \
   '! grep -q "left alone" "$T/artowned.log" && ! grep -q "changed" "$T/artowned.log" && [ ! -e "$ROOT/artwork/iGame_RTG/Covers/STALE.txt" ]'
@@ -730,7 +765,7 @@ check "...and no backup is kept for them" \
   '[ -z "$(ls -d "$ROOT/.retroplay/artwork/backups/iGame_RTG_Covers"/*/ 2>/dev/null)" ]'
 # TinyLauncher is the tool's too: replaced, not protected
 mkdir -p "$ROOT/artwork/TinyLauncher"; echo stale > "$ROOT/artwork/TinyLauncher/STALE.txt"
-printf 'B\nTinyLauncher.lha\nnewer\n' > "$ARTSRC/TinyLauncher.lha"
+printf 'xx-lh5-B\nTinyLauncher.lha\nnewer\n' > "$ARTSRC/TinyLauncher.lha"
 run artTL ./artwork_sync.sh --sync --tinylauncher --yes
 check "TinyLauncher is replaced outright too, with no backup" \
   '[ ! -e "$ROOT/artwork/TinyLauncher/STALE.txt" ] && ! grep -q "left alone" "$T/artTL.log" && [ -z "$(ls -d "$ROOT/.retroplay/artwork/backups/TinyLauncher"/*/ 2>/dev/null)" ]'
@@ -746,7 +781,7 @@ check "verify reports and changes nothing" 'grep -q "Artwork check" "$T/artverif
 
 section "31. Scheduled run: artwork first, one lock, safe failure policies"
 acfg ARTWORK_SYNC '"auto"'
-printf 'B\nIGame_Covers_AGA_LoRes.lha\nfixed for the cron test\n' > "$ARTSRC/IGame_Covers_AGA_LoRes.lha"
+printf 'xx-lh5-B\nIGame_Covers_AGA_LoRes.lha\nfixed for the cron test\n' > "$ARTSRC/IGame_Covers_AGA_LoRes.lha"
 rm -f "$ROOT/.retroplay/artwork_last_check"; : > "$ROOT/logs/all_cron.log"
 run cronart ./all.sh --cron --skip-update --variants aga; st=$?
 check "the cron run completes - one lock, no deadlock" '[ "$st" -eq 0 ] || [ "$st" -eq 2 ]'
@@ -755,7 +790,7 @@ check "artwork is checked before the collection pipeline" \
    p="$(grep -n "\] Plan" "$ROOT/logs/all_cron.log" | head -1 | cut -d: -f1)"
    [ -n "$a" ] && [ -n "$p" ] && [ "$a" -lt "$p" ]'
 rm -f "$ROOT/.retroplay/artwork_last_check"
-printf 'CORRUPT\nIGame_Screens_AGA_LoRes.lha\nbroken\n' > "$ARTSRC/IGame_Screens_AGA_LoRes.lha"
+printf 'xx-lh5-CORRUPT\nIGame_Screens_AGA_LoRes.lha\nbroken\n' > "$ARTSRC/IGame_Screens_AGA_LoRes.lha"
 acfg ARTWORK_FAILURE_POLICY '"warn-and-continue"'
 run cronwarn ./all.sh --cron --skip-update --variants aga; st=$?
 check "artwork failure (warn-and-continue): the collection sync still runs" '[ "$st" -eq 0 ] || [ "$st" -eq 2 ]'
@@ -1351,7 +1386,7 @@ check "(setting the scene) the AGA artwork installs and is recorded as current" 
   '[ -s "$COVERS_MAN" ] && grep -q "^remote_size=" "$COVERS_MAN"'
 man_before="$(cksum < "$COVERS_MAN")"
 # the source republishes that pack, so an update is now due...
-printf 'B\nIGame_Covers_AGA_LoRes.lha\nrepublished, so an update is due\n' > "$ARTSRC/IGame_Covers_AGA_LoRes.lha"
+printf 'xx-lh5-B\nIGame_Covers_AGA_LoRes.lha\nrepublished, so an update is due\n' > "$ARTSRC/IGame_Covers_AGA_LoRes.lha"
 rm -f "$ROOT/.retroplay/artwork_last_check"
 printf 'Covers_AGA_LoRes' > "$MOCK/art_503"       # ...but the host answers 503
 : > "$MOCK/art_downloads"
@@ -1443,7 +1478,7 @@ check "a source that already has its headers builds unchanged, with no note" \
 check "a source that cannot build fails clearly and shows the compiler's message" \
   'grep -q "BUILD-FAILED" "$T/unlzx_bad.log" && grep -q "compiling unlzx failed" "$T/unlzx_bad.log" && grep -q "cannot compile this at all" "$T/unlzx_bad.log"'
 check "...and says the rest of the suite still works without it" \
-  'grep -q "lzx archives will be skipped" "$T/unlzx_bad.log"'
+  'grep -q "lzx archives will be tried with unar" "$T/unlzx_bad.log"'
 
 
 section "52. Settings that are used as numbers, and listing timeouts"
@@ -1901,7 +1936,7 @@ section "67. Nothing damaged reaches the collection"
 check "a zero-length archive is never treated as valid" \
   ': > "$T/empty.lha"; ! (cd "$ROOT" && bash -c "SCRIPT_DIR=. . ./lib.sh; rp_test_archive \"$T/empty.lha\"")'
 check "...and a real one still passes" \
-  'printf "B\nx.lha\n" > "$T/ok.lha"; (cd "$ROOT" && bash -c "SCRIPT_DIR=. . ./lib.sh; rp_test_archive \"$T/ok.lha\"")'
+  'printf "xx-lh5-B\nx.lha\n" > "$T/ok.lha"; (cd "$ROOT" && bash -c "SCRIPT_DIR=. . ./lib.sh; rp_test_archive \"$T/ok.lha\"")'
 check "an IFF shorter than its own header is rejected, not installed" \
   'grep -q "came out empty" "$ROOT/artwork_fetch.sh" && grep -qE "lt 32" "$ROOT/artwork_fetch.sh"'
 check "a picture too small to be one is rejected before conversion" \
@@ -2021,8 +2056,9 @@ check "TinyLauncher is looked for with the other artwork packs" \
   'grep -q "TINYLAUNCHER_SRC=\"\$RP_ARTWORK_ROOT/TinyLauncher\"" "$ROOT/merge.sh"'
 check "...and the old spot still works for anyone who has not migrated" \
   'grep -q "SCRIPT_DIR/TinyLauncher" "$ROOT/merge.sh"'
+run drydl ./update.sh --dry-run; st=$?
 check "update.sh --dry-run compares against the downloads folder" \
-  'grep -q "RP_DOWNLOAD_ROOT/\$rel" "$ROOT/update.sh"'
+  '[ "$st" -eq 2 ] && grep -q "Would download 0 file(s)" "$T/drydl.log"'
 check "sort.sh checks compliance on the collection it just sorted" \
   'grep -q "CHECK_ROOT=\"\$DEST\"" "$ROOT/sort.sh"'
 check "...and does not reset the destination to build/retro halfway through" \
@@ -3078,7 +3114,7 @@ SPY
 chmod +x "$T/wgetspy/wget"
 ( cd "$ROOT" && PATH="$T/wgetspy:$PATH" ./update.sh ) < /dev/null > "$T/tmo_upd.log" 2>&1
 check "update.sh passes DOWNLOAD_TIMEOUT to wget as its stall limit" \
-  'grep -q -- "--mirror" "$T/wgetspy/args" && ! grep -- "--mirror" "$T/wgetspy/args" | grep -qv -- "--timeout=90 "'
+  'grep -q -- "--mirror" "$T/wgetspy/args" && ! grep -- "--mirror" "$T/wgetspy/args" | grep -qv -- "--read-timeout=90 "'
 check "update.sh has no timeout of its own written in" '! grep -q -- "--timeout=[0-9]" "$ROOT/update.sh"'
 acfg DOWNLOAD_TIMEOUT 0
 check "a stall limit of 0 (wait for ever) is refused, with a warning" \
@@ -3116,6 +3152,149 @@ check "ARTWORK_TIMEOUT=0 puts no overall limit on it, but the stall limit stays"
 run tmo_doc ./doctor.sh
 check "doctor.sh shows the timeouts in force" 'grep -q "download timeouts: 60s stalled, 60 min per artwork pack" "$T/tmo_doc.log"'
 run tmo_drain ./all.sh --variants aga
+
+section "125. The download server: right address, anonymous login, one connection"
+: > "$MOCK/wget_args"; : > "$MOCK/hosts_tried"
+run srv1 ./update.sh
+check "the main server's address is used, with the anonymous login (user ftp)" \
+  'grep -q "ftp://ftp:[^@]*@ftp2.grandis.nu/" "$MOCK/wget_args" && ! grep -q "@grandis.nu/" "$MOCK/wget_args"'
+check "one wget per folder, never several at once" '[ "$(grep -c . "$MOCK/hosts_tried")" -eq 5 ]'
+check "finding and reaching the server is given up on quickly" \
+  'grep -q -- "--dns-timeout=15 --connect-timeout=15 " "$MOCK/wget_args"'
+: > "$MOCK/hosts_tried"
+printf '4 failed: Connection refused.\n' > "$MOCK/refuse_ftp2.grandis.nu"
+run srv2 ./update.sh; st=$?
+check "main server down: the mirror is used, for every folder" \
+  '[ "$st" -eq 2 ] && [ "$(grep -c "^ftp2" "$MOCK/hosts_tried")" -eq 1 ] && [ "$(grep -c "^ftp.grandis.nu" "$MOCK/hosts_tried")" -eq 5 ]'
+rm -f "$MOCK"/refuse_*
+acfg DOWNLOAD_HOSTS '"my.mirror.example"'; acfg DOWNLOAD_PATH '"Other Packs/WHD"'; : > "$MOCK/wget_args"
+run srv3 ./update.sh
+check "DOWNLOAD_HOSTS and DOWNLOAD_PATH change where it goes, spaces and depth included" \
+  'grep -q "@my.mirror.example/Other%20Packs/WHD/Commodore_Amiga_-_JST_-_Games/" "$MOCK/wget_args" && grep -q -- "--cut-dirs=3 " "$MOCK/wget_args"'
+acfg DOWNLOAD_HOSTS '"ftp://x/y"'
+run srv4 ./doctor.sh
+check "an address written wrongly is reported and the defaults used" \
+  'grep -q "DOWNLOAD_HOSTS: ignoring ftp://x/y" "$T/srv4.log" && grep -q "ftp2.grandis.nu: working" "$T/srv4.log"'
+grep -v '^DOWNLOAD_' "$ROOT/retroplay.conf" > "$ROOT/.c.tmp"; mv "$ROOT/.c.tmp" "$ROOT/retroplay.conf"
+
+section "126. Each refusal is understood, explained and answered sensibly"
+refuse() {   # refuse <exit> <reply> : both addresses answer this; runs update.sh
+    printf '%s %s\n' "$1" "$2" > "$MOCK/refuse_ftp2.grandis.nu"; cp "$MOCK/refuse_ftp2.grandis.nu" "$MOCK/refuse_ftp.grandis.nu"
+    : > "$MOCK/hosts_tried"; run refuse ./update.sh; st=$?; tries="$(grep -c . "$MOCK/hosts_tried")"
+}
+refuse 6 "530 Sorry, you are temporarily banned (10 minutes)."
+check "banned: asked once, then left alone - retrying makes a ban longer" '[ "$st" -eq 3 ] && [ "$tries" -eq 1 ]'
+check "...and it says where to check or lift the ban" 'grep -q "grandis.nu:81" "$T/refuse.log"'
+run bannedst ./start.sh --status
+check "...and --status still says so afterwards" 'grep -q "Downloads:     FAILED" "$T/bannedst.log" && grep -q "banned" "$T/bannedst.log"'
+refuse 6 "530 Sorry, your account is restricted to 10 simultaneous logins."
+check "the shared anonymous account is full: not mistaken for a refused login" \
+  '[ "$st" -eq 3 ] && grep -q "all the anonymous places are taken" "$T/refuse.log" && ! grep -q "refused the login" "$T/refuse.log"'
+check "...the mirror is asked too, and it is more patient than usual" '[ "$tries" -eq 12 ]'
+check "...and says nothing is wrong at this end" 'grep -q "Nothing is wrong at your end" "$T/refuse.log"'
+refuse 6 "530 Your account is limited to 10 simultaneous logons."
+check "...however the server words it" 'grep -q "all the anonymous places are taken" "$T/refuse.log"'
+refuse 6 "530 Sorry, your maximum number of connections from this IP (1) has been reached."
+check "a second connection from the same address: says only one machine at a time" \
+  '[ "$st" -eq 3 ] && grep -q "Only one machine on your network" "$T/refuse.log" && ! grep -q "^ftp.grandis" "$MOCK/hosts_tried"'
+refuse 6 "530 Login incorrect."
+check "a refused login is not repeated: each address once" '[ "$st" -eq 3 ] && [ "$tries" -eq 2 ]'
+refuse 4 "Cannot parse PASV response."
+check "a blocked data connection is described as a firewall problem" 'grep -q "carries the files is blocked" "$T/refuse.log" && grep -qi "firewall" "$T/refuse.log"'
+refuse 8 "No such directory 'Retroplay WHDLoad Packs'."
+check "a folder that has moved is not asked for again and again" '[ "$tries" -eq 5 ] && grep -q "DOWNLOAD_PATH" "$T/refuse.log"'
+printf '6 530 Sorry, your account is restricted to 10 simultaneous logins.\n' > "$MOCK/refuse_ftp2.grandis.nu"
+printf '4 failed: Connection refused.\n' > "$MOCK/refuse_ftp.grandis.nu"
+run mixrefuse ./update.sh
+check "main server full and mirror down: the one that matters is reported" 'grep -q "Why:  ftp2.grandis.nu: all the anonymous places" "$T/mixrefuse.log"'
+rm -f "$MOCK/refuse_ftp.grandis.nu"; cp "$MOCK/refuse_ftp2.grandis.nu" "$MOCK/refuse_ftp.grandis.nu"; echo 5 > "$MOCK/refuse_times"
+run placefree ./update.sh; st=$?
+check "a place comes free while it waits: the run carries on by itself" '[ "$st" -eq 2 ]'
+rm -f "$MOCK"/refuse_*
+run okagain ./start.sh --status
+check "...and the recorded failure is cleared" '! grep -q "Downloads:     FAILED" "$T/okagain.log"'
+run chk ./start.sh --check-server; st=$?
+check "--check-server says it works, with one connection" '[ "$st" -eq 0 ] && grep -q "ftp2.grandis.nu: working" "$T/chk.log"'
+
+section "127. The wrong wget, and a wget left running, are recognised"
+for w in "GNU Wget2 2.1.0" "BusyBox v1.36.1"; do
+    setup mkdir -p "$T/wrongwget"; printf '#!/bin/sh\necho "%s"\n' "$w" > "$T/wrongwget/wget"; chmod +x "$T/wrongwget/wget"
+    ( cd "$ROOT" && PATH="$T/wrongwget:$PATH" ./update.sh ) < /dev/null > "$T/wrongwget.log" 2>&1; st=$?
+    check "$w is refused as a setup problem, with the fix" '[ "$st" -eq 4 ] && grep -q "Fix: install" "$T/wrongwget.log"'
+done
+setup mkdir -p "$T/stuck"; printf 'import time; time.sleep(60)\n' > "$T/stuck/s.py"
+# a process whose command line is "wget ... ftp://...grandis.nu/..."
+bash -c 'exec -a wget python3 "$1" ftp://ftp:x@ftp2.grandis.nu/x' _ "$T/stuck/s.py" & stuck=$!
+sleep 1; : > "$MOCK/hosts_tried"
+run stuck ./update.sh; st=$?
+check "a wget left over from a killed run is named, and the server is not bothered" \
+  '[ "$st" -eq 3 ] && grep -q "kill $stuck" "$T/stuck.log" && [ ! -s "$MOCK/hosts_tried" ]'
+kill "$stuck" 2>/dev/null; wait "$stuck" 2>/dev/null
+
+section "128. Nothing downloaded is lost, repeated or miscounted"
+run mddrain128 ./all.sh --variants aga
+server_add WHDLoad/Games/I/Interrupted_v1.0.lha
+# As a run killed after the file arrived but before it was queued leaves things:
+# the file is on disk and the "before" list is still in the state folder.
+setup mkdir -p "$ROOT/.retroplay/mirror" "$ROOT/downloads/WHDLoad/Games/I"
+( cd "$ROOT/downloads" && find -H WHDLoad/Games -type f | sort ) > "$ROOT/.retroplay/mirror/WHDLoad_-_Games.before"
+cp "$SERVER/WHDLoad/Games/I/Interrupted_v1.0.lha" "$ROOT/downloads/WHDLoad/Games/I/"
+run intq ./all.sh --variants aga; st=$?
+check "an archive that arrived before an interruption still reaches the collection" \
+  '[ "$st" -eq 0 ] && [ -n "$(game retro_aga Interrupted)" ]'
+check "...and the record of the interrupted run is cleared" '[ -z "$(ls -A "$ROOT/.retroplay/mirror" 2>/dev/null)" ]'
+check "the report names the new game" 'grep -q "    + Interrupted_v1.0" "$T/intq.log"'
+touch "$MOCK/leave_listing"; server_add WHDLoad/Games/L/Listed_v1.0.lha
+run lst ./update.sh; rm -f "$MOCK/leave_listing"
+check "wget's .listing files are not counted, logged or queued as games" \
+  'grep -q "| 1 new files" "$T/lst.log" && ! grep -q "listing" "$ROOT/logs/update.log" && ! grep -rq "listing" "$ROOT/.retroplay/queue"'
+run lstdrain ./all.sh --variants aga
+touch -t 200101010000 "$ROOT/downloads/WHDLoad/Games/A/"*.lha
+printf 'ftp.grandis.nu\n' > "$ROOT/.retroplay/download_host/Commodore_Amiga_-_WHDLoad_-_Games"
+run hostchg ./update.sh
+check "a change of server re-stamps what is here, so dates alone never re-download it" \
+  '[ -z "$(find "$ROOT/downloads/WHDLoad/Games/A" -name "*.lha" -mtime +1)" ]'
+server_add WHDLoad/Games/D/DryNew_v1.0.lha; echo "xx-lh5-longer than it was before" > "$SERVER/WHDLoad/Games/A/Alpha_v1.1.lha"; : > "$MOCK/hosts_tried"
+run drynew ./update.sh --dry-run; st=$?
+check "--dry-run finds new files and changed ones, and downloads neither" \
+  '[ "$st" -eq 0 ] && grep -q "Would download 2 file(s)" "$T/drynew.log" && grep -q "DryNew_v1.0.lha" "$T/drynew.log" && [ ! -e "$ROOT/downloads/WHDLoad/Games/D/DryNew_v1.0.lha" ]'
+check "...over one connection per folder, not one per letter" '[ "$(grep -c . "$MOCK/hosts_tried")" -eq 5 ]'
+
+section "129. Files that are not archives, and failures that must be reported"
+echo '<html>530 banned</html>' > "$T/page.lha"
+check "an error page saved as .lha does not pass for an archive" \
+  '! ( cd "$ROOT" && bash -c "SCRIPT_DIR=.; . ./lib.sh; rp_test_archive \"$T/page.lha\"" )'
+echo Hollow > "$MOCK/empty_pattern"; server_add WHDLoad/Games/H/Hollow_v1.0.lha
+run hollow ./all.sh --variants aga; st=$?
+check "an archive that unpacks to nothing is a failure, not a quietly missing game" \
+  '[ "$st" -eq 5 ] && grep -q "FAILED to extract WHDLoad/Games/H/Hollow_v1.0.lha" "$T/hollow.log"'
+run hollowfull ./all.sh --rebuild --variants aga; st=$?
+check "a full build's failed archives are in the report's error count" \
+  '[ "$st" -eq 5 ] && ! grep -q "No errors logged" "$T/hollowfull.log" && grep -q "Hollow_v1.0.lha" "$ROOT/logs/retroerror.log"'
+rm -f "$MOCK/empty_pattern"
+run hollowok ./all.sh --variants aga --skip-update
+printf '%s\n' '#!/bin/sh' "printf 'HTTP/1.1 200 OK\r\nContent-Length: 4321\r\n'" > "$T/fcurl/curl"; chmod +x "$T/fcurl/curl"
+check "a size in an HTTP/1.1 reply is read by every awk, not only gawk" \
+  '[ "$(PATH="$T/fcurl:$PATH" bash -c "SCRIPT_DIR=\"$ROOT\"; . \"$ROOT/lib.sh\"; PATH=\"$T/fcurl:\$PATH\"; hash -r; rp_remote_size http://mock/x")" = 4321 ]'
+acfg DEMO_ART_ORDER '"Covers,Titles,Screens"'
+run demoart ./merge.sh --aga
+check "merge.sh run by hand honours DEMO_ART_ORDER" 'grep -q "Demo art order: Covers,Titles,Screens" "$T/demoart.log"'
+grep -v '^DEMO_ART_ORDER=' "$ROOT/retroplay.conf" > "$ROOT/.c.tmp"; mv "$ROOT/.c.tmp" "$ROOT/retroplay.conf"
+NU="$T/nounlzx"; setup mkdir -p "$NU"
+for f in "$MOCK"/* "$SYSBIN"/*; do n="${f##*/}"; [ "$n" = unlzx ] || [ -e "$NU/$n" ] || ln -s "$f" "$NU/$n"; done
+mv "$ROOT/.retroplay/user_path" "$T/user_path.save2" 2>/dev/null
+( cd "$ROOT" && PATH="$NU" "$BASH" ./extract.sh -u -d "$T/nounlzx_out" ) < /dev/null > "$T/nounlzx.log" 2>&1; st=$?
+mv "$T/user_path.save2" "$ROOT/.retroplay/user_path" 2>/dev/null
+check "a missing unlzx does not stop a build" '[ "$st" -eq 0 ] && grep -q "unlzx is not installed" "$T/nounlzx.log"'
+
+section "130. On a terminal the update always says what it is doing"
+if command -v script >/dev/null 2>&1; then
+    ( cd "$ROOT" && on_tty "./update.sh" ) < /dev/null > "$T/livetty.log" 2>&1
+    check "the line says 'connecting' instead of sitting there silently" 'grep -q "| connecting" "$T/livetty.log"'
+    check "...and the result replaces it" 'grep -q "new files" "$T/livetty.log"'
+else
+    echo "  (skipped: no 'script' command)"
+fi
 
 # ================================================================ summary ===
 echo

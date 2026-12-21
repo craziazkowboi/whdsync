@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# retroplay-suite: 2026.11.15.1   (every script in the set must carry the same stamp)
+# retroplay-suite: 2026.12.22.2   (every script in the set must carry the same stamp)
 # Remember where the user ran this from, before any cd: retroplay.conf is
 # looked for there first (see lib.sh).
 RP_INVOKED_FROM="${RP_INVOKED_FROM:-$PWD}"; export RP_INVOKED_FROM
@@ -225,7 +225,7 @@ build_unlzx() {   # <compiler> <source file> <temp dir>; leaves <temp dir>/unlzx
     bad "compiling unlzx failed"
     note "  the compiler said:"
     sed -n '1,12p' "$log" 2>/dev/null | sed 's/^/      /'
-    note "  .lzx archives will be skipped until unlzx is installed; everything else works."
+    note "  .lzx archives will be tried with unar until unlzx is installed; everything else works."
     return 1
 }
 
@@ -264,7 +264,7 @@ install_unlzx() {
     if [ -z "$src" ]; then
         rm -rf "$tmp"
         bad "couldn't download the unlzx source. Tried:$(printf '\n      %s' $UNLZX_URLS)"
-        note "  .lzx archives will be skipped until unlzx is installed; everything else works."
+        note "  .lzx archives will be tried with unar until unlzx is installed; everything else works."
         return 1
     fi
     build_unlzx "$cc" "$src" "$tmp" || { rm -rf "$tmp"; return 1; }

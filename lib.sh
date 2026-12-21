@@ -113,6 +113,11 @@ rp_load_config() {
     # The server folders update.sh mirrors, comma separated (a name may hold
     # spaces). See rp_mirror_dirs for what is accepted.
     RP_MIRROR_DIRS="HD_Loaders/Games, JST/Games, WHDLoad/Magazines, WHDLoad/Demos, WHDLoad/Games"
+    # Where they are mirrored from: addresses tried in this order, the folder
+    # on the server, and an optional pause between files (see section 18).
+    RP_DOWNLOAD_HOSTS="$RP_DOWNLOAD_HOSTS_DEFAULT"
+    RP_DOWNLOAD_PATH="$RP_DOWNLOAD_PATH_DEFAULT"
+    RP_DOWNLOAD_PAUSE="0"
     RP_CONFIG_WARNINGS=""
 
     [ -f "$RP_CONF_FILE" ] || { rp_finish_config; return 0; }
@@ -164,7 +169,7 @@ rp_load_config() {
             MIN_FREE_MB|SPACE_FACTOR|KEEP_NEW_BATCHES|OLD_ARCHIVE_DAYS|LOG_MAX_MB|\
             LOG_KEEP|NTFY_TOPIC|NTFY_SERVER|NOTIFY_EMAIL|NOTIFY_ON_SUCCESS|STRUCTURED_ART_SETS|\
             MAX_EXTRACT_ATTEMPTS|DOWNLOAD_RETRIES|GAPFILL_DAYS|VERIFY_DOWNLOADS|\
-            DOWNLOAD_TIMEOUT|ARTWORK_TIMEOUT|\
+            DOWNLOAD_TIMEOUT|ARTWORK_TIMEOUT|DOWNLOAD_HOSTS|DOWNLOAD_PATH|DOWNLOAD_PAUSE|\
             ARTWORK_SYNC|ARTWORK_SOURCE_URL|ARTWORK_ARCHIVE_DIR|ARTWORK_STATE_ROOT|ARTWORK_PACKS|\
             ARTWORK_OPTIONAL_PACKS|ARTWORK_KEEP_BACKUPS|ARTWORK_LOCAL_CHANGE_POLICY|\
             ARTWORK_VERIFY_DOWNLOADS|ARTWORK_FAILURE_POLICY|ARTWORK_CHECK_INTERVAL_HOURS|\
@@ -191,7 +196,7 @@ rp_finish_config() {
     # became 0 and turned the daily artwork check into an every-run check.
     for n in MIN_FREE_MB SPACE_FACTOR KEEP_NEW_BATCHES OLD_ARCHIVE_DAYS LOG_MAX_MB LOG_KEEP \
              MAX_EXTRACT_ATTEMPTS DOWNLOAD_RETRIES GAPFILL_DAYS LOG_RETENTION_DAYS \
-             DOWNLOAD_TIMEOUT ARTWORK_TIMEOUT \
+             DOWNLOAD_TIMEOUT ARTWORK_TIMEOUT DOWNLOAD_PAUSE \
              ARTWORK_CHECK_INTERVAL_HOURS ARTWORK_KEEP_BACKUPS ARTWORK_FETCH_LIMIT STATE_BACKUP_MAX_MB \
              UPDATE_CHECK_INTERVAL_HOURS; do
         ref="RP_$n"
@@ -207,7 +212,7 @@ rp_finish_config() {
     : "${RP_MAX_EXTRACT_ATTEMPTS:=3}" "${RP_DOWNLOAD_RETRIES:=3}" "${RP_GAPFILL_DAYS:=7}"
     : "${RP_ARTWORK_FETCH_LIMIT:=25}" "${RP_ARTWORK_KEEP_BACKUPS:=2}" "${RP_ARTWORK_CHECK_INTERVAL_HOURS:=24}" "${RP_LOG_RETENTION_DAYS:=1}" "${RP_STATE_BACKUP_MAX_MB:=50}"
     : "${RP_UPDATE_CHECK_INTERVAL_HOURS:=24}"
-    : "${RP_DOWNLOAD_TIMEOUT:=60}" "${RP_ARTWORK_TIMEOUT:=3600}"
+    : "${RP_DOWNLOAD_TIMEOUT:=60}" "${RP_ARTWORK_TIMEOUT:=3600}" "${RP_DOWNLOAD_PAUSE:=0}"
     # DOWNLOAD_TIMEOUT is a stall timeout, and 0 would mean "wait for ever":
     # one silent server would then hang a nightly run with the lock held,
     # and every night after it would be refused. So 0 is not accepted there.
@@ -218,6 +223,15 @@ rp_finish_config() {
 "
         RP_DOWNLOAD_TIMEOUT=60
     fi
+    # DOWNLOAD_HOSTS / DOWNLOAD_PATH: a typo is reported, and never leaves the
+    # run with nowhere to download from.
+    if [ -n "$(rp_download_hosts bad)" ]; then
+        RP_CONFIG_WARNINGS="${RP_CONFIG_WARNINGS}DOWNLOAD_HOSTS: ignoring $(rp_download_hosts bad | tr '\n' ' ')- give plain host names, without ftp:// or a folder
+"
+    fi
+    [ -n "$(rp_download_hosts)" ] || RP_DOWNLOAD_HOSTS="$RP_DOWNLOAD_HOSTS_DEFAULT"
+    RP_DOWNLOAD_PATH="$(printf '%s' "$RP_DOWNLOAD_PATH" | sed 's|^/*||; s|/*$||')"
+    [ -n "$RP_DOWNLOAD_PATH" ] || RP_DOWNLOAD_PATH="$RP_DOWNLOAD_PATH_DEFAULT"
     # Artwork settings: check the words, and the pack names for anything unsafe.
     case "$RP_ARTWORK_SYNC" in ask|auto|yes|no) ;; *) RP_CONFIG_WARNINGS="${RP_CONFIG_WARNINGS}ARTWORK_SYNC must be ask, auto, yes or no - using ask
 "; RP_ARTWORK_SYNC=ask ;; esac
@@ -964,7 +978,7 @@ rp_layout_problems() {
 # can do real damage - e.g. an older extract.sh recreating
 # Users/<you>/Downloads/Amiga/... inside retro_* - so the set is checked as
 # a whole. Prints each script whose stamp doesn't match this lib.sh.
-RP_SUITE_VERSION="2026.11.15.1"
+RP_SUITE_VERSION="2026.12.22.2"
 RP_RELEASE="0.6"                  # the release these scripts belong to
 RP_SUITE_FILES="all.sh start.sh extract.sh merge.sh sort.sh update.sh quick.sh aga.sh ecs.sh rtg.sh doctor.sh install_cron.sh uninstall_deps.sh setup.sh artwork_sync.sh artwork_fetch.sh"
 
@@ -1197,6 +1211,11 @@ rp_print_status() {
         echo "  Last run:      $when - $(rp_exit_meaning "$code")"
     else
         echo "  Last run:      none recorded yet"
+    fi
+    if [ -s "$RP_STATE_DIR/last_download_error" ]; then
+        echo "  Downloads:     FAILED at $(sed -n 's/^time=//p' "$RP_STATE_DIR/last_download_error")"
+        echo "                 $(sed -n 's/^reason=//p' "$RP_STATE_DIR/last_download_error")"
+        echo "                 $(sed -n 's/^advice=//p' "$RP_STATE_DIR/last_download_error")"
     fi
     for v in $(printf '%s' "$RP_VARIANTS" | tr ',' ' '); do
         key="retro_$(rp_variant_suffix "$v")"; dest="$RP_BUILD_ROOT/$key"
@@ -1555,6 +1574,13 @@ rp_test_archive() {
     [ -s "$1" ] || return 1
     case "${2:-$1}" in
         *.lha|*.LHA|*.lzh|*.LZH)
+            # Every LHA file has its method ("-lh5-") at byte 3. Without this
+            # check lha reports success on a file that is no archive at all -
+            # an error page saved under the game's name - having found nothing.
+            case "$(head -c 7 "$1" 2>/dev/null | tail -c 5 | tr -d '\000')" in
+                -l[hz]?-|-pm?-) ;;
+                *) return 1 ;;
+            esac
             command -v lha >/dev/null 2>&1 || return 0
             lha t "$1" >/dev/null 2>&1 ;;
         *.zip|*.ZIP)
@@ -2171,7 +2197,7 @@ rp_support_bundle() {
         # the suite does not recognise at all - is shown as <hidden>. Hiding
         # by name ("contains TOKEN or KEY") would miss a secret with an
         # innocent-looking name.
-        awk -v safe=" VARIANTS OUTPUT_ROOT ART_ORDER DEMO_ART_ORDER FILESYSTEM USE_DETOX MIN_FREE_MB SPACE_FACTOR KEEP_NEW_BATCHES OLD_ARCHIVE_DAYS LOG_MAX_MB LOG_KEEP NOTIFY_ON_SUCCESS STRUCTURED_ART_SETS MAX_EXTRACT_ATTEMPTS DOWNLOAD_RETRIES GAPFILL_DAYS VERIFY_DOWNLOADS ARTWORK_SYNC ARTWORK_SOURCE_URL ARTWORK_ARCHIVE_DIR ARTWORK_STATE_ROOT ARTWORK_PACKS ARTWORK_OPTIONAL_PACKS ARTWORK_KEEP_BACKUPS ARTWORK_LOCAL_CHANGE_POLICY ARTWORK_VERIFY_DOWNLOADS ARTWORK_FAILURE_POLICY ARTWORK_CHECK_INTERVAL_HOURS ARTWORK_FETCH ARTWORK_FETCH_LIMIT ARTWORK_DIR BUILD_DIR DOWNLOAD_DIR LOG_DIR LOG_RETENTION_DAYS STATE_BACKUP_MAX_MB STATE_BACKUP PROGRESS_STYLE NICE AMIGA_NAMES RUN_LOG MIRROR_DIRS DOWNLOAD_TIMEOUT ARTWORK_TIMEOUT DOWNLOAD_RETRIES JOBS EXTRACT_JOBS MERGE_JOBS SORT_JOBS UPDATE_CHECK UPDATE_CHECK_URL UPDATE_CHECK_INTERVAL_HOURS REPO_URL " '
+        awk -v safe=" VARIANTS OUTPUT_ROOT ART_ORDER DEMO_ART_ORDER FILESYSTEM USE_DETOX MIN_FREE_MB SPACE_FACTOR KEEP_NEW_BATCHES OLD_ARCHIVE_DAYS LOG_MAX_MB LOG_KEEP NOTIFY_ON_SUCCESS STRUCTURED_ART_SETS MAX_EXTRACT_ATTEMPTS DOWNLOAD_RETRIES GAPFILL_DAYS VERIFY_DOWNLOADS ARTWORK_SYNC ARTWORK_SOURCE_URL ARTWORK_ARCHIVE_DIR ARTWORK_STATE_ROOT ARTWORK_PACKS ARTWORK_OPTIONAL_PACKS ARTWORK_KEEP_BACKUPS ARTWORK_LOCAL_CHANGE_POLICY ARTWORK_VERIFY_DOWNLOADS ARTWORK_FAILURE_POLICY ARTWORK_CHECK_INTERVAL_HOURS ARTWORK_FETCH ARTWORK_FETCH_LIMIT ARTWORK_DIR BUILD_DIR DOWNLOAD_DIR LOG_DIR LOG_RETENTION_DAYS STATE_BACKUP_MAX_MB STATE_BACKUP PROGRESS_STYLE NICE AMIGA_NAMES RUN_LOG MIRROR_DIRS DOWNLOAD_HOSTS DOWNLOAD_PATH DOWNLOAD_PAUSE DOWNLOAD_TIMEOUT ARTWORK_TIMEOUT DOWNLOAD_RETRIES JOBS EXTRACT_JOBS MERGE_JOBS SORT_JOBS UPDATE_CHECK UPDATE_CHECK_URL UPDATE_CHECK_INTERVAL_HOURS REPO_URL " '
             /^[ \t]*#/ || !/=/ { print; next }
             {
                 key = $0; sub(/^[ \t]*/, "", key); sub(/[ \t]*=.*/, "", key)
@@ -2837,6 +2863,9 @@ rp_tidy_state() {
     return 0
 }
 
+# (tolower, not IGNORECASE: that is a gawk extension, silently ignored by the
+# awk on Raspberry Pi OS and macOS - there the size was never recognised in an
+# HTTP/1.1 reply, and an unchanged artwork pack was downloaded again.)
 # rp_remote_size <url>: the size the server reports, without downloading the
 # file (an HTTP HEAD). Prints nothing if the server doesn't say.
 rp_remote_size() {
@@ -2844,7 +2873,7 @@ rp_remote_size() {
     if command -v curl >/dev/null 2>&1; then hdr="$(curl -fsSLI -m 30 "$1" 2>/dev/null)"
     elif command -v wget >/dev/null 2>&1; then hdr="$(wget -q -T 30 --spider --server-response "$1" 2>&1)"
     else return 1; fi
-    printf '%s\n' "$hdr" | awk 'BEGIN{IGNORECASE=1} /^ *content-length:/ { gsub(/\r/,""); n=$2 } END { if (n) print n }'
+    printf '%s\n' "$hdr" | awk 'tolower($1) == "content-length:" { gsub(/\r/,""); n=$2 } END { if (n) print n }'
 }
 
 # rp_file_size <file>
@@ -3271,3 +3300,177 @@ rp_require_tools() {
     return 1
 }
 
+
+# =============================================================================
+# 18. The Retroplay server: which address, which wget, and why it said no
+# =============================================================================
+# The server's rules (https://ftp2.grandis.nu/turran/faq), which everything
+# here is built around:
+#   * the FTP addresses are ftp2.grandis.nu (main) and ftp.grandis.nu (mirror).
+#     Plain grandis.nu, which these scripts used until 2026.12.22, is not one.
+#   * the login is the anonymous one: user "ftp", any password.
+#   * ONE connection at a time per IP address; a second one is refused (530).
+#     Every machine behind one home router shares that address - and that one
+#     connection.
+#   * everyone downloading anonymously shares the "ftp" account, and it only
+#     has so many places ("restricted to 10 simultaneous logins"). When they
+#     are taken, there is nothing to fix here: wait for somebody to finish.
+#   * heavy use earns a temporary ban, and every repeat makes it longer. So a
+#     refusal is never answered by hammering on the door.
+RP_BAN_CHECK_URL="http://grandis.nu:81"
+RP_DOWNLOAD_HOSTS_DEFAULT="ftp2.grandis.nu, ftp.grandis.nu"
+RP_DOWNLOAD_PATH_DEFAULT="Retroplay WHDLoad Packs"
+
+# rp_download_hosts [bad]: the usable entries of DOWNLOAD_HOSTS, one per line
+# (host or host:port) - or, with "bad", the ones that were refused.
+rp_download_hosts() {
+    local h
+    for h in $(printf '%s' "${RP_DOWNLOAD_HOSTS:-}" | tr ',' ' '); do
+        case "$h" in
+            *[!A-Za-z0-9.:-]*|-*|.*) [ "${1:-}" = "bad" ] && printf '%s\n' "$h" ;;
+            *) [ "${1:-}" = "bad" ] || printf '%s\n' "$h" ;;
+        esac
+    done
+    return 0
+}
+
+# rp_url_path <text>: the characters that mean something in a URL, escaped.
+rp_url_path() { printf '%s' "$1" | sed 's/%/%25/g; s/ /%20/g; s/#/%23/g; s/?/%3F/g'; }
+
+rp_download_url() {   # <host> [folder on the server]
+    printf 'ftp://ftp:amiga@%s/%s/' "$1" "$(rp_url_path "$RP_DOWNLOAD_PATH${2:+/$2}")"
+}
+
+# rp_find_wget: the wget to use. It has to be GNU Wget 1.x: Wget2 (which some
+# distributions now install under the name "wget") cannot do FTP at all, and
+# the cut-down BusyBox wget cannot mirror. Prints its name, or fails.
+rp_find_wget() {
+    local c v
+    for c in wget wget1; do
+        command -v "$c" >/dev/null 2>&1 || continue
+        v="$("$c" --version 2>/dev/null)"
+        case "$v" in "GNU Wget 1."*) printf '%s\n' "$c"; return 0 ;; esac
+    done
+    return 1
+}
+rp_wget_problem() {   # why rp_find_wget failed, and what to do
+    if ! command -v wget >/dev/null 2>&1; then
+        echo "wget is not installed. Fix: ./setup.sh"
+        return 0
+    fi
+    case "$(wget --version 2>&1)" in
+        *"Wget2"*) echo "the wget on this system is Wget2, which cannot use FTP. Fix: install the original GNU Wget 1.x (Fedora: the wget1 or wget1-wget package; macOS: brew install wget)" ;;
+        *)         echo "the wget on this system is not GNU Wget, so it cannot mirror the archives. Fix: install GNU Wget (macOS: brew install wget; Debian/Pi: sudo apt install wget)" ;;
+    esac
+}
+
+# rp_download_diagnose <wget exit status> <wget log made with -S>
+# Sets RP_DL_KIND and RP_DL_REASON (one sentence, for people):
+#   ok | banned | busy | full | login | dns | connect | data | path | transfer
+# The server's own reply decides, not the exit status: wget returns 4 or 6
+# for a ban, a full server and a wrong password alike.
+rp_download_diagnose() {
+    local reply text
+    RP_DL_KIND=ok; RP_DL_REASON=""
+    [ "$1" -eq 0 ] && return 0
+    reply="$(grep -E '^(421|430|530|532)[ -]' "$2" 2>/dev/null | tail -1 | tr -d '\r')"
+    text="$(printf '%s' "$reply" | tr '[:upper:]' '[:lower:]')"
+    case "$text" in
+        *simultaneous*|*maximum*|*"too many"*|*"limited to"*|*"restricted to"*)
+            # Two different limits: one connection for YOUR address, or all
+            # the places on the anonymous account that everyone shares.
+            case "$text" in
+                *"this ip"*|*"your ip"*|*"per ip"*|*"same ip"*|*"ip address"*|*"your address"*|*"your host"*)
+                    RP_DL_KIND=busy; RP_DL_REASON="another connection from your internet address is open (one is allowed): $reply" ;;
+                *)  RP_DL_KIND=full; RP_DL_REASON="all the anonymous places are taken: $reply" ;;
+            esac
+            return 0 ;;
+        *banned*|*" ban "*|*"ban."*|*blocked*|*blacklist*)
+            RP_DL_KIND=banned; RP_DL_REASON="the server has temporarily banned this address: $reply"; return 0 ;;
+        421*) RP_DL_KIND=busy;  RP_DL_REASON="the server is not taking connections just now: $reply"; return 0 ;;
+        ?*)   RP_DL_KIND=login; RP_DL_REASON="the server refused the login: $reply"; return 0 ;;
+    esac
+    if grep -qi 'unable to resolve' "$2" 2>/dev/null; then
+        RP_DL_KIND=dns; RP_DL_REASON="the server's name could not be looked up"
+    elif grep -qE "Cannot parse PASV|couldn't connect to|Cannot initiate PASV|^(425|426)[ -]" "$2" 2>/dev/null; then
+        RP_DL_KIND=data; RP_DL_REASON="logged in, but the connection that carries the files is blocked"
+    elif [ "$1" -eq 4 ] && ! grep -qE '^220[ -]' "$2" 2>/dev/null && ! grep -qiE 'failed: ' "$2" 2>/dev/null; then
+        RP_DL_KIND=connect; RP_DL_REASON="the server took the call but then said nothing"
+    elif grep -qiE 'failed: |connection refused|no route to host|network is unreachable' "$2" 2>/dev/null; then
+        RP_DL_KIND=connect; RP_DL_REASON="the server did not answer ($(grep -iE 'failed: |refused|no route|unreachable' "$2" | tail -1 | sed 's/.*failed: //; s/\.$//'))"
+    elif grep -qE '^No such (file|directory)' "$2" 2>/dev/null; then
+        RP_DL_KIND=path; RP_DL_REASON="the folder is not on the server - it may have been moved or renamed"
+    else
+        RP_DL_KIND=transfer; RP_DL_REASON="the download broke off part-way (wget exit $1)"
+    fi
+}
+
+# How much a failure tells you, higher = more. With two addresses to try, "the
+# main server is full" matters more than "and the mirror did not answer".
+rp_download_rank() {
+    case "$1" in banned) echo 6 ;; busy|full) echo 5 ;; login) echo 4 ;; data) echo 3 ;; path|transfer) echo 2 ;; ok|'') echo 0 ;; *) echo 1 ;; esac
+}
+
+rp_download_advice() {   # <kind>: what to do about it, for people
+    case "$1" in
+        banned)  echo "Leave it alone for a while: every retry makes the ban longer. Check or lift it at $RP_BAN_CHECK_URL" ;;
+        busy)    echo "Only one machine on your network can download at a time. Stop any FTP program, or these scripts on another computer (a stuck wget counts), wait a minute, then try again." ;;
+        full)    echo "Nothing is wrong at your end: everyone shares the server's anonymous account and it is full. Try again later, or let the nightly run do it." ;;
+        data)    echo "A firewall, VPN or router on this side is usually the cause. FTP needs outgoing connections to any port (passive mode)." ;;
+        login)   echo "The server's access rules may have changed: https://ftp2.grandis.nu/turran/faq" ;;
+        dns)     echo "Check this machine's internet connection, and DOWNLOAD_HOSTS in retroplay.conf." ;;
+        connect) echo "If the rest of the internet works, this address may be blocked - check at $RP_BAN_CHECK_URL. A VPN or firewall can also stop FTP." ;;
+        path)    echo "Compare DOWNLOAD_PATH and MIRROR_DIRS in retroplay.conf with https://ftp2.grandis.nu/turran/FTP/" ;;
+        *)       echo "What did arrive is kept; the next run carries on from there." ;;
+    esac
+}
+
+# How long each step of a connection may take. Finding and reaching the server
+# is given up on quickly; DOWNLOAD_TIMEOUT is for a server that has gone quiet.
+# (A single --timeout applied it to everything, on every address the name has:
+# minutes of silence before the first word.) IPv4 first, because a home
+# connection with half-working IPv6 waits for that to fail before anything else.
+rp_wget_limits() {
+    printf -- '--dns-timeout=%s --connect-timeout=%s --read-timeout=%s --prefer-family=IPv4' \
+        "${RP_CONNECT_TIMEOUT:-15}" "${RP_CONNECT_TIMEOUT:-15}" "$RP_DOWNLOAD_TIMEOUT"
+}
+
+# rp_other_download: a wget already talking to this server on this machine,
+# as "<pid>"; fails if there is none. One left over from a run that was killed
+# keeps the one connection we are allowed, and every new run is then refused.
+rp_other_download() {
+    local out
+    out="$(ps -axww -o pid= -o command= 2>/dev/null | awk '
+        $2 ~ /(^|\/)wget1?$/ && /ftp:\/\/[^ ]*grandis\.nu/ { print $1; exit }')"
+    [ -n "$out" ] && printf '%s\n' "$out"
+}
+
+# rp_server_check: is the server there, and will it let us in? One line per
+# address tried, stopping at the first that works, so it normally opens a
+# single connection. Downloads nothing. Sets RP_DL_KIND; 0 = one works.
+rp_server_check() {
+    local host wg log st seen=""
+    wg="$(rp_find_wget)" || { RP_DL_KIND=tool; echo "$(rp_wget_problem)"; return 1; }
+    if st="$(rp_other_download)"; then
+        RP_DL_KIND=busy; echo "a download from this server is already running on this machine (process $st)"
+        return 1
+    fi
+    log="$(mktemp "${TMPDIR:-/tmp}/whdsync_check.XXXXXX")" || return 1
+    for host in $(rp_download_hosts); do
+        : > "$log"
+        # shellcheck disable=SC2046
+        LANGUAGE=C "$wg" -nv -S -a "$log" -O /dev/null --tries=1 \
+            $(rp_wget_limits | sed 's/--read-timeout=[0-9]*/--read-timeout=20/') "$(rp_download_url "$host")" >/dev/null 2>&1
+        st=$?
+        rp_download_diagnose "$st" "$log"
+        if [ "$RP_DL_KIND" = ok ]; then
+            echo "$host: working (logged in as 'ftp', the anonymous account)"; rm -f "$log"; return 0
+        fi
+        echo "$host: $RP_DL_REASON"
+        [ "$(rp_download_rank "$RP_DL_KIND")" -gt "$(rp_download_rank "$seen")" ] && seen="$RP_DL_KIND"
+        case "$RP_DL_KIND" in banned|busy) break ;; esac    # both addresses are one server: don't knock twice
+    done
+    rm -f "$log"
+    RP_DL_KIND="${seen:-dns}"
+    return 1
+}

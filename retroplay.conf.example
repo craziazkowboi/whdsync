@@ -10,6 +10,16 @@
 # To add the beta and unreleased games, append:  , WHDLoad/Games/Beta & Unreleased
 MIRROR_DIRS="HD_Loaders/Games, JST/Games, WHDLoad/Magazines, WHDLoad/Demos, WHDLoad/Games"
 
+# Where they come from. The addresses are tried in this order; the second is a
+# mirror of the first. (Plain grandis.nu is no longer a download address.)
+# DOWNLOAD_PATH is the folder on the server that holds the packs.
+# Test it with:  ./start.sh --check-server
+DOWNLOAD_HOSTS="ftp2.grandis.nu, ftp.grandis.nu"
+DOWNLOAD_PATH="Retroplay WHDLoad Packs"
+# The server bans addresses that download too heavily, for longer each time.
+# If that happens to you, a pause of 1 or 2 seconds between files is gentler.
+DOWNLOAD_PAUSE=0
+
 # Which variants all.sh builds (aga ecs rtg aga-laced ecs-laced, or the name
 # of any other iGame_NAME artwork folder).
 # Each variant is a COMPLETE collection of its own on the drive - five of

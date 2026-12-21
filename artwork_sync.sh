@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# retroplay-suite: 2026.11.15.1   (every script in the set must carry the same stamp)
+# retroplay-suite: 2026.12.22.2   (every script in the set must carry the same stamp)
 # Remember where the user ran this from, before any cd: retroplay.conf is
 # looked for there first (see lib.sh).
 RP_INVOKED_FROM="${RP_INVOKED_FROM:-$PWD}"; export RP_INVOKED_FROM
@@ -533,7 +533,7 @@ cmd_plan() {
         echo
         echo "  Remote archive:     $a"
         echo "  Local archive cache: ${CACHE_DIR#$SCRIPT_DIR/}/$a"
-        echo "  Live target:        ${SCRIPT_DIR}/$t"
+        echo "  Live target:        $RP_ARTWORK_ROOT/$t"
         rdate="$(remote_field "$a" 3)"; rsize="$(remote_field "$a" 2)"
         echo "  Remote metadata:    ${rdate:-date not given by the source}, ${rsize:-size not given by the source}"
         echo "  Local target state: $(target_state "$t")"
@@ -634,7 +634,7 @@ cmd_rollback() {
         case "$reply" in [Yy]*) ;; *) echo "  Cancelled - nothing changed."; return 2 ;; esac
     fi
     ts="$(date '+%Y%m%d-%H%M%S')"
-    rp_replace_tree "${newest%/}" "$live" "$BACKUP_DIR/$t/$ts" || { rp_warn "rollback failed - $t is unchanged"; return 5; }
+    rp_replace_tree "${newest%/}" "$live" "$BACKUP_DIR/$(target_key "$t")/$ts" || { rp_warn "rollback failed - $t is unchanged"; return 5; }
     mkdir -p "$MANIFEST_DIR" "$CHANGED_LIST" 2>/dev/null
     printf 'archive=%s\nfingerprint=%s\ninstalled_at=%s\nnote=rolled back\n' \
         "$(manifest_get "$t" archive)" "$(rp_dir_fingerprint "$live")" "$(rp_ts)" | rp_atomic_write "$(manifest_file "$t")"

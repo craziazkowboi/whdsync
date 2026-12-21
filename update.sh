@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# retroplay-suite: 2026.11.15.1   (every script in the set must carry the same stamp)
+# retroplay-suite: 2026.12.22.2   (every script in the set must carry the same stamp)
 # Remember where the user ran this from, before any cd: retroplay.conf is
 # looked for there first (see lib.sh).
 RP_INVOKED_FROM="${RP_INVOKED_FROM:-$PWD}"; export RP_INVOKED_FROM
@@ -33,7 +33,7 @@ set -u -o pipefail
 #   and sort.sh respectively. quick.sh and start.sh --auto both call this
 #   script first, before moving on to those later steps.
 #
-# Requirements: bash, wget
+# Requirements: bash, GNU Wget 1.x (not Wget2, which has no FTP)
 
 OS_TYPE="$(uname -s | tr '[:upper:]' '[:lower:]')"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -56,6 +56,7 @@ rp_load_config
 rp_banner "update.sh"
 
 DRY_RUN=0
+CHECK_ONLY=0
 CALLED_FROM_ALL="${RP_CHILD:-0}"   # run as one stage of an all.sh pipeline
 # A shift loop, not "for _arg in $@": options that take a separate value
 # (--color never) need to consume two arguments, which a for loop cannot do.
@@ -63,6 +64,7 @@ while [ $# -gt 0 ]; do
     _arg="$1"
     case "$_arg" in
         --dry-run) DRY_RUN=1; shift ;;
+        --check)   CHECK_ONLY=1; shift ;;
         --called-from-all) CALLED_FROM_ALL=1; shift ;;
         -h|--help)
             echo "Usage: $(basename "$0") [options]"
@@ -72,6 +74,7 @@ while [ $# -gt 0 ]; do
             echo
             echo "  --dry-run       Ask the server what WOULD be downloaded, without"
             echo "                  downloading anything."
+            echo "  --check         Is the server there, and does it let us in? Says why not."
             echo "  --quiet         Errors, warnings and the final result only."
             echo "  --verbose       More detail about each step."
             echo "  --color=MODE    auto (default), always or never. NO_COLOR is honoured."
@@ -98,7 +101,17 @@ while [ $# -gt 0 ]; do
 done
 unset _arg _co
 
-FTP_BASE="ftp://ftp:amiga@grandis.nu/Retroplay%20WHDLoad%20Packs"
+# The server's address is no longer written in here: DOWNLOAD_HOSTS and
+# DOWNLOAD_PATH (retroplay.conf) say where to go, and section 18 of lib.sh
+# has the server's own rules and turns its refusals into plain English.
+
+if [ "$CHECK_ONLY" -eq 1 ]; then
+    echo "Asking the Retroplay server for a listing (nothing is downloaded)..."
+    if rp_server_check; then echo "Downloads should work."; exit 0; fi
+    [ "$RP_DL_KIND" = tool ] && exit 4
+    echo "Next: $(rp_download_advice "$RP_DL_KIND")"
+    exit 3
+fi
 
 # ----- wget dependency check, with an offer to auto-install if missing -----
 if ! command -v wget >/dev/null 2>&1; then
@@ -125,11 +138,10 @@ if ! command -v wget >/dev/null 2>&1; then
                 ;;
         esac
     fi
-    if ! command -v wget >/dev/null 2>&1; then
-        echo "Error: wget not found. Please install wget before running this script."
-        exit 4   # a missing tool is a setup problem - NOT "nothing new" (exit 2)
-    fi
 fi
+# A missing tool is a setup problem - NOT "nothing new" (exit 2). Being there
+# is not enough: Wget2 and BusyBox also answer to "wget" and can't do this job.
+WGET="$(rp_find_wget)" || { rp_error "$(rp_wget_problem)"; exit 4; }
 
 # A heads-up, not a hard requirement of THIS script (update.sh only downloads
 # WHDLoad/HD_Loaders/JST content) - it is here because if the artwork is
@@ -178,61 +190,224 @@ remote_dir_for() {
     printf '%s' "${t// /_}"
 }
 
-# Lists file names in one remote FTP directory (one per line). Uses curl's
-# plain name listing when available, otherwise parses the HTML index wget
-# builds for FTP directories.
-remote_list() {
-    if command -v curl >/dev/null 2>&1; then
-        curl -fsS -l -m 120 "$1/" 2>/dev/null | tr -d '\r'
-    else
-        wget -q -T 120 -O - "$1/" 2>/dev/null | \
-            grep -o 'href="[^"]*"' | sed 's/^href="//; s/"$//; s|/$||; s|.*/||'
+# ------------------------------------------------- talking to the server ---
+DL_HOSTS=(); while IFS= read -r _h; do [ -n "$_h" ] && DL_HOSTS+=("$_h"); done << HOSTS_EOF
+$(rp_download_hosts)
+HOSTS_EOF
+unset _h
+DL_HOST_IDX=0        # the address in use; stays put once one has worked
+DL_STOP=""           # set when it is pointless (or harmful) to ask again this run
+DL_LAST_KIND=""; DL_LAST_REASON=""
+# --cut-dirs: how many folders deep DOWNLOAD_PATH is, plus the pack's own.
+_p="${RP_DOWNLOAD_PATH//[!\/]/}"; CUT_DIRS=$(( ${#_p} + 2 )); unset _p
+# With --retr-symlinks wget fetches what a link on the server points to,
+# instead of recreating a link that means nothing here. Probed once, as older
+# builds lack the option. (Into a variable first: "wget --help | grep -q"
+# under pipefail can report failure just because grep stopped reading early.)
+WGET_OPTS="-nH --cut-dirs=$CUT_DIRS --tries=2 --waitretry=10 $(rp_wget_limits)"
+_help="$("$WGET" --help 2>&1)"
+case "$_help" in *--retr-symlinks*) WGET_OPTS="$WGET_OPTS --retr-symlinks" ;; esac
+unset _help
+[ "$RP_DOWNLOAD_PAUSE" -gt 0 ] && WGET_OPTS="$WGET_OPTS --wait=$RP_DOWNLOAD_PAUSE"
+
+# count_done <log>: archives wget says it has finished writing, so far.
+count_done() { grep -ciE -- '-> ".*\.(lha|lzx|zip)" \[' "$1" 2>/dev/null; }
+
+# show_progress <log> <label> <seconds since anything happened>
+# One line saying what wget is doing right now, read from its own log. It
+# always says SOMETHING: connecting, logging in and reading a hundred folder
+# listings used to look exactly like a script that had hung.
+show_progress() {
+    local n f what
+    n="$(count_done "$1")"; f="$(grep -c '^--> LIST' "$1" 2>/dev/null)"
+    what="$(tail -n 60 "$1" 2>/dev/null | tr -d '\r' | awk '
+        /^--> USER/ { w = "logging in" }
+        /^230/      { w = "logged in" }
+        /^--> CWD/  { x = $0; sub(/\/$/, "", x); sub(/.*\//, "", x); w = (length(x) < 9) ? "reading " x : "reading folders" }
+        /^--> RETR/ { w = "downloading" }
+        END { print w }')"
+    [ -n "$what" ] || { if [ "${f:-0}" -gt 0 ]; then what="working"; else what="connecting"; fi; }
+    [ "${n:-0}" -gt 0 ] && what="$n downloaded, $what"
+    [ "$3" -ge 10 ] && what="$what, waiting ${3}s"
+    printf '\r%-*s | %-34.34s' "$maxlen" "$2" "$what"
+}
+
+# wget_once <log> <label> <url> <extra options...>  (in the current folder)
+# wget runs in the background so that the line on screen can move while it
+# works, and so that Ctrl-C is acted on at once. Its exit status comes back
+# through a file: bash 3.2 (macOS) can forget a finished background job, and
+# `wait` then answers 127 for a download that worked. LANGUAGE=C keeps wget's
+# messages in English, which is what rp_download_diagnose reads; it does not
+# affect file names.
+wget_once() {
+    local log="$1" label="$2" url="$3" pid st size last="" t0=$SECONDS ticks=0; shift 3
+    rm -f "$log.st"
+    # shellcheck disable=SC2086
+    ( LANGUAGE=C "$WGET" -nv -S -a "$log" --mirror -np $WGET_OPTS ${1+"$@"} "$url" > /dev/null 2>&1
+      echo "$?" > "$log.st" ) 9>&- &
+    pid=$!
+    if [ -t 1 ] && ! rp_quiet; then
+        while [ ! -s "$log.st" ] && kill -0 "$pid" 2>/dev/null; do
+            if [ $((ticks % 20)) -eq 0 ]; then
+                size="$(wc -c < "$log" 2>/dev/null | tr -d ' ')"
+                [ "$size" = "$last" ] || { last="$size"; t0=$SECONDS; }
+                show_progress "$log" "$label" "$((SECONDS - t0))"
+            fi
+            rp_short_sleep; ticks=$((ticks + 1))
+        done
     fi
+    wait "$pid" 2>/dev/null
+    st="$(cat "$log.st" 2>/dev/null)"; rm -f "$log.st"
+    case "$st" in ''|*[!0-9]*) return 1 ;; esac
+    return "$st"
+}
+
+# server_get <log> <label> <folder on the server> <extra wget options...>
+# One folder, from whichever address works, with the retries that make sense
+# for what went wrong:
+#   banned      stop at once, and don't ask about the other folders either
+#   busy        wait, same address (the other one shares the limit)
+#   full        the next address, then wait and go round again, more patiently
+#               than for anything else: a place comes free when someone finishes
+#   dns/connect/data/login   the next address; when all have failed, wait and go
+#               round again (login: don't - it will not change)
+#   transfer    wait, same address; wget skips what already arrived
+#   path        no retry: it will not appear by asking again
+# Returns wget's status. DL_HOST is the address used.
+server_get() {
+    local log="$1" label="$2" folder="$3" attempt=1 tried=1 st tries nhosts="${#DL_HOSTS[@]}"; shift 3
+    while :; do
+        DL_HOST="${DL_HOSTS[$DL_HOST_IDX]}"
+        [ "$DRY_RUN" -eq 1 ] || same_dates_for_host "$folder" "$DL_HOST"
+        [ -s "$log.try" ] && cat "$log.try" >> "$log"      # left by an interrupted run
+        : > "$log.try"
+        wget_once "$log.try" "$label" "$(rp_download_url "$DL_HOST" "$folder")" ${1+"$@"}; st=$?
+        cat "$log.try" >> "$log"
+        rp_download_diagnose "$st" "$log.try"; rm -f "$log.try"
+        # Of the addresses tried this time round, the most telling answer is
+        # the one that is reported and that decides how patient to be.
+        if [ "$tried" -eq 1 ] || [ "$(rp_download_rank "$RP_DL_KIND")" -gt "$(rp_download_rank "$DL_LAST_KIND")" ] || [ "$RP_DL_KIND" = ok ]; then
+            DL_LAST_KIND="$RP_DL_KIND"; DL_LAST_REASON="$DL_HOST: $RP_DL_REASON"
+        fi
+        tries="$RP_DOWNLOAD_RETRIES"; [ "$DL_LAST_KIND" = full ] && tries=$((tries * 2))
+        case "$RP_DL_KIND" in
+            ok|path) return "$st" ;;
+            banned) DL_STOP=1; return "$st" ;;
+            dns|connect|data|login|full)
+                if [ "$tried" -lt "$nhosts" ]; then
+                    DL_HOST_IDX=$(( (DL_HOST_IDX + 1) % nhosts )); tried=$((tried + 1))
+                    printf '\r%-*s | %s - trying %s\n' "$maxlen" "$label" "$DL_HOST: $RP_DL_REASON" "${DL_HOSTS[$DL_HOST_IDX]}"
+                    continue
+                fi
+                if [ "$DL_LAST_KIND" = login ] || [ "$attempt" -ge "$tries" ]; then DL_STOP=1; return "$st"; fi
+                DL_HOST_IDX=$(( (DL_HOST_IDX + 1) % nhosts )); tried=1 ;;
+            *)
+                if [ "$attempt" -ge "$RP_DOWNLOAD_RETRIES" ]; then
+                    [ "$RP_DL_KIND" = busy ] && DL_STOP=1
+                    return "$st"
+                fi ;;
+        esac
+        attempt=$((attempt + 1))
+        printf '\r%-*s | %s - trying again in %ds (%d of %d)\n' "$maxlen" "$label" "$DL_LAST_REASON" "$(( (attempt - 1) * ${RP_RETRY_WAIT:-30} ))" "$attempt" "$tries"
+        sleep $(( (attempt - 1) * ${RP_RETRY_WAIT:-30} ))
+    done
+}
+
+# same_dates_for_host <server folder> <host>   (in the local folder)
+# wget fetches a file again when the server's copy is a different size OR has
+# a later date. The mirror's dates need not match the main server's, so the
+# first visit to a different address could download the entire collection
+# again - thousands of files, and a certain ban. When the address differs
+# from last time, what is here is stamped "now", which leaves only a changed
+# size (a real change, or a part-file) as a reason to fetch it again.
+same_dates_for_host() {
+    local rec="$RP_STATE_DIR/download_host/$1"
+    [ "$(cat "$rec" 2>/dev/null)" = "$2" ] && return 0
+    find . -type f \( -iname '*.lha' -o -iname '*.lzx' -o -iname '*.zip' \) -exec touch {} + 2>/dev/null
+    mkdir -p "$RP_STATE_DIR/download_host" 2>/dev/null
+    printf '%s\n' "$2" | rp_atomic_write "$rec"
+}
+
+# Width of the "Checking for updates in: ..." column.
+maxlen=0
+for dir in "${dirs[@]}"; do
+    msg="Checking for updates in: $dir"
+    [ ${#msg} -gt "$maxlen" ] && maxlen=${#msg}
+done
+
+# say_why: the last failure and what to do about it; also kept for all.sh's
+# report, the notification and --status.
+say_why() {
+    echo "  Why:  $DL_LAST_REASON" >&2
+    echo "  Next: $(rp_download_advice "$DL_LAST_KIND")" >&2
+    [ "$DRY_RUN" -eq 1 ] && return 0
+    rp_state_init
+    printf 'time=%s\nkind=%s\nreason=%s\nadvice=%s\n' "$(rp_ts)" "$DL_LAST_KIND" "$DL_LAST_REASON" \
+        "$(rp_download_advice "$DL_LAST_KIND")" | rp_atomic_write "$RP_STATE_DIR/last_download_error"
+}
+
+# The one connection we are allowed may already be in use on this machine - by
+# a wget left behind when an earlier run was killed, usually. Say so now; the
+# server would only answer "maximum number of connections". (This run holds the
+# run lock or changes nothing, so it cannot be a build that is still working.)
+if _pid="$(rp_other_download)"; then
+    DL_LAST_KIND=busy
+    DL_LAST_REASON="a download from this server is already running on this machine (process $_pid)"
+    rp_error "$DL_LAST_REASON"
+    echo "  If it is left over from a run you stopped:  kill $_pid" >&2
+    say_why
+    exit 3
+fi
+unset _pid
+
+# list_files: "ls -l" style lines on stdin -> "<size><TAB><name>" for archives.
+# Finds the date (Nov 14 2023 / Nov 14 09:30) and takes the number before it
+# and the name after it, so it does not care how many columns come first.
+list_files() {
+    tr -d '\r' | awk -v pre="$1" '
+        /^-/ && match($0, / [A-Z][a-z][a-z] +[0-9]+ +([0-9]+:[0-9]+|[0-9][0-9][0-9][0-9]) /) {
+            name = substr($0, RSTART + RLENGTH); n = split(substr($0, 1, RSTART - 1), f, " ")
+            if (tolower(name) ~ /\.(lha|lzx|zip)$/) printf "%s\t%s%s\n", f[n], pre, name
+        }'
 }
 
 if [ "$DRY_RUN" -eq 1 ]; then
     echo "Dry run: asking the server what would be downloaded (nothing is changed)."
-    echo "This compares file NAMES only, so it's an estimate: a file that was"
-    echo "re-published under the same name wouldn't show up here."
     echo
-    dry_total=0; dry_failed=0
+    # wget fetches the folder listings and nothing else (-A with a name no
+    # file has), over one connection per folder. This used to open a new
+    # connection for every letter - well over a hundred in a few seconds, on
+    # a server that allows one at a time and bans clients that look like bots.
+    dry_tmp="$(mktemp -d "${TMPDIR:-/tmp}/whdsync_plan.XXXXXX")" || exit 4
+    trap 'rp_reap_children; rm -rf -- "$dry_tmp"' EXIT
+    trap 'exit 130' INT TERM
+    dry_total=0; dry_kb=0; dry_failed=0
     for dir in "${dirs[@]}"; do
-        url="$FTP_BASE/$(remote_dir_for "$dir")"
-        top="$(remote_list "$url")"
-        if [ -z "$top" ]; then
-            printf '  %-20s could not read the server listing\n' "$dir"
-            dry_failed=1; continue
+        if [ -n "$DL_STOP" ]; then printf '  %-20s not asked\n' "$dir"; continue; fi
+        rm -rf -- "$dry_tmp/l"; mkdir -p "$dry_tmp/l"
+        cd "$dry_tmp/l" || exit 4
+        : > "$dry_tmp/log"
+        if ! server_get "$dry_tmp/log" "  $dir" "$(remote_dir_for "$dir")" -A '.no-such-file' > "$dry_tmp/out"; then
+            printf '  %-20s could not be read\n' "$dir"
+            say_why; dry_failed=1; continue
         fi
-        missing=0; examples=""
-        while IFS= read -r entry; do
-            [ -n "$entry" ] || continue
-            case "$entry" in
-                .|..) continue ;;
-                *.lha|*.LHA|*.lzx|*.LZX|*.zip|*.ZIP) files="$entry"; sub="" ;;
-                *) sub="$entry"; files="$(remote_list "$url/$sub")" ;;
-            esac
-            while IFS= read -r fname; do
-                case "$fname" in *.lha|*.LHA|*.lzx|*.LZX|*.zip|*.ZIP) ;; *) continue ;; esac
-                if [ -n "$sub" ]; then rel="$dir/$sub/$fname"; else rel="$dir/$fname"; fi
-                # Against the DOWNLOADS folder, not the current directory. The
-                # real download pass below cds into $RP_DOWNLOAD_ROOT first;
-                # this block runs before that, so a bare "$rel" was resolved
-                # next to the scripts, never matched, and every remote file was
-                # reported as new.
-                if [ ! -e "$RP_DOWNLOAD_ROOT/$rel" ]; then
-                    missing=$((missing + 1))
-                    [ "$missing" -le 5 ] && examples="$examples      $rel
-"
-                fi
-            done <<< "$files"
-        done <<< "$top"
-        printf '  %-20s %d new file(s)\n' "$dir" "$missing"
-        [ -n "$examples" ] && printf '%s' "$examples"
-        [ "$missing" -gt 5 ] && echo "      ...and $((missing - 5)) more"
-        dry_total=$((dry_total + missing))
+        find . -name .listing | while IFS= read -r l; do
+            l="${l#./}"; list_files "$dir/${l%.listing}" < "$l"
+        done | sort > "$dry_tmp/remote"
+        if [ -d "$RP_DOWNLOAD_ROOT/$dir" ]; then
+            ( cd "$RP_DOWNLOAD_ROOT" && LC_ALL=C find -H "$dir" -type f -exec ls -ln {} + ) | list_files "" | sort > "$dry_tmp/local"
+        else : > "$dry_tmp/local"; fi
+        # On the server but not here with that name AND size: new or changed.
+        comm -23 "$dry_tmp/remote" "$dry_tmp/local" > "$dry_tmp/want"
+        n="$(grep -c . "$dry_tmp/want")"; kb="$(awk -F'\t' '{ s += $1 } END { printf "%d", s / 1024 }' "$dry_tmp/want")"
+        printf '  %-20s %d to download (%d MB) of %d on the server\n' "$dir" "$n" "$(( kb / 1024 ))" "$(grep -c . "$dry_tmp/remote")"
+        cut -f2 "$dry_tmp/want" | head -5 | sed 's/^/      /'
+        [ "$n" -gt 5 ] && echo "      ...and $((n - 5)) more"
+        dry_total=$((dry_total + n)); dry_kb=$((dry_kb + kb))
     done
+    cd "$SCRIPT_DIR" || exit 4
     echo
-    echo "Would download about $dry_total file(s)."
+    echo "Would download $dry_total file(s), $(( dry_kb / 1024 )) MB."
     [ "$dry_failed" -eq 1 ] && exit 3
     [ "$dry_total" -eq 0 ] && exit 2
     exit 0
@@ -246,7 +421,18 @@ rp_migrate_layout
 # Run by hand? Then this is the run, and it takes the same lock all.sh uses,
 # so a download pass cannot overlap a nightly build that is already going.
 rp_lock_for_stage "update.sh ${RP_ORIG_ARGS:-}"
-trap 'rp_lock_release' EXIT
+# However this ends: stop wget, tidy the work files, let go of the lock.
+cleanup_update() {
+    local st=$?
+    trap - EXIT INT TERM
+    rp_reap_children
+    ( cd "$RP_DOWNLOAD_ROOT" 2>/dev/null && rm -f before.txt after.txt wget_done.txt new_list.txt new_list.tmp \
+        bad.txt gone.txt exempt_add.txt folder_archives.txt retire.txt )
+    rp_lock_release
+    exit "$st"
+}
+trap cleanup_update EXIT
+trap 'printf "\n"; rp_warn "interrupted - finished downloads are kept, the next run carries on from here"; exit 130' INT TERM
 mkdir -p "$RP_DOWNLOAD_ROOT" || exit 4
 cd "$RP_DOWNLOAD_ROOT" || exit 4
 rp_restore_state_if_lost
@@ -260,18 +446,22 @@ failed_dirs=()
 total_new_files=0   # grand total across every directory, printed in the final summary
 pruned_count=0      # superseded archives removed (see loop below for the logic)
 
-# Calculate max width needed for progress messages
-maxlen=0
-for dir in "${dirs[@]}"; do
-    msg="Checking for updates in: $dir"
-    [ ${#msg} -gt $maxlen ] && maxlen=${#msg}
-done
-
 # One pass per configured directory: mirror it from the remote FTP server,
 # then diff the file list from before/after that mirror to find out what's
 # genuinely new (wget's own mirror mode doesn't tell us this directly).
+first_dir=1
 for dir in "${dirs[@]}"
 do
+    # A moment for the server to notice the last connection has closed: it
+    # counts it until then, and only one is allowed.
+    [ "$first_dir" -eq 1 ] || [ "${RP_RETRY_WAIT:-30}" -eq 0 ] || [ -n "$DL_STOP" ] || sleep 2
+    first_dir=0
+    # Banned, or no address answers: asking about the rest gets nowhere, and
+    # for a ban it makes things worse.
+    if [ -n "$DL_STOP" ]; then
+        printf '%-*s | not checked\n' "$maxlen" "Checking for updates in: $dir"
+        failed_dirs+=("$dir"); continue
+    fi
     mkdir -p "$dir" > /dev/null || exit 1
 
     # Print padded initial progress message before download
@@ -279,7 +469,17 @@ do
 
     # Snapshot of what's already on disk, BEFORE downloading anything, so
     # we can later tell "already had it" apart from "wget just fetched it".
-    find -H "$dir" -type f | sort > before.txt
+    # It is kept in the state folder until everything found has been queued.
+    # A run cut short in between (Ctrl-C, a reboot, a power cut) leaves it
+    # there, and the next run compares against IT: otherwise archives that had
+    # already arrived would look like old ones, and never reach a collection.
+    snap="$RP_STATE_DIR/mirror/${dir//\//_-_}"
+    mkdir -p "$RP_STATE_DIR/mirror" || exit 4
+    if [ ! -f "$snap.before" ]; then
+        rm -f "$snap.log" "$snap.log.try"
+        find -H "$dir" -type f | sort | rp_atomic_write "$snap.before"
+    fi
+    sort "$snap.before" > before.txt
 
     pushd "$dir" > /dev/null || exit 1
 
@@ -290,41 +490,16 @@ do
 
     # --mirror recurses and only re-fetches files that changed on the
     # server (by size/date), so re-running this is safe and cheap when
-    # nothing new has been published. -np/-nH/--cut-dirs=2 keep the local
-    # layout flat instead of recreating the whole remote path structure.
-    # -nv logs one line per file wget finishes writing; that log (not just
-    # the before/after listing) is what tells us which files are new OR were
+    # nothing new has been published. -nH/--cut-dirs keep the local layout
+    # flat instead of recreating the remote path. The log has one line per
+    # file wget finished writing: that tells us which files are new OR were
     # re-published under the same name - and which ones actually completed.
-    # Transient failures are retried with a growing pause.
-    # --timeout is DOWNLOAD_TIMEOUT from retroplay.conf (60 by default). It is
-    # wget's stall limit - connecting, or waiting for the next data - not a
-    # cap on the whole mirror, which on a first run legitimately takes hours.
-    dl_log="$RP_LOG_ROOT/.wget_download.log"
-    : > "$dl_log"
-    # A mirrored symlink is a link into wherever the SERVER's filesystem
-    # pointed, which means nothing here and can point anywhere. With
-    # --retr-symlinks wget downloads the file itself instead. Older builds
-    # do not have the option, so it is probed once rather than assumed.
-    if [ -z "${WGET_SYMLINK_OPT+set}" ]; then
-        if wget --help 2>&1 | grep -q -- '--retr-symlinks'; then
-            WGET_SYMLINK_OPT="--retr-symlinks"
-        else
-            WGET_SYMLINK_OPT=""
-        fi
-    fi
-    attempt=1
-    while :; do
-        # shellcheck disable=SC2086
-        wget -nv -a "$dl_log" --mirror -np -nH --cut-dirs=2 --tries=3 --waitretry=10 \
-             $WGET_SYMLINK_OPT --timeout="$RP_DOWNLOAD_TIMEOUT" "$FTP_BASE/$dirpath" > /dev/null 2>&1
-        wget_status=$?
-        [ "$wget_status" -eq 0 ] && break
-        [ "$attempt" -ge "$RP_DOWNLOAD_RETRIES" ] && break
-        printf '\r%-*s | download problem (wget exit %d), retrying (%d of %d)...\n' \
-            "$maxlen" "Checking for updates in: $dir" "$wget_status" "$((attempt + 1))" "$RP_DOWNLOAD_RETRIES"
-        sleep $(( attempt * ${RP_RETRY_WAIT:-30} ))
-        attempt=$((attempt + 1))
-    done
+    # DOWNLOAD_TIMEOUT is wget's stall limit, not a cap on the whole mirror,
+    # which on a first run legitimately takes hours. Retries: server_get.
+    dl_log="$snap.log"             # carried on from, after an interrupted run
+    touch "$dl_log"
+    server_get "$dl_log" "Checking for updates in: $dir" "$dirpath"
+    wget_status=$?
 
     popd > /dev/null || exit 1
 
@@ -342,8 +517,10 @@ do
     # i.e. genuinely new since the "before" snapshot - exactly the files
     # this run added, regardless of how many already existed.
     # Files wget reports as completely written (relative to the scripts' folder).
-    sed -n 's/.* -> "\([^"]*\)".*/\1/p' "$dl_log" | sed 's|^\./||' | grep -v '\.listing$' \
-        | sed "s|^|$dir/|" | sort -u > wget_done.txt
+    # The folder is put in front by awk from the environment, not by sed: "&"
+    # is special in a sed replacement, and "Beta & Unreleased" has one.
+    sed -n 's/.* -> "\([^"]*\)" \[.*/\1/p' "$dl_log" | sed 's|^\./||' | grep -v '\.listing$' \
+        | PRE="$dir/" awk '{ print ENVIRON["PRE"] $0 }' | sort -u > wget_done.txt
     if [ "$wget_status" -eq 0 ]; then
         # New files (listing diff) plus anything re-published under the same name.
         { comm -13 before.txt after.txt; cat wget_done.txt; } | sort -u > new_list.txt
@@ -356,7 +533,10 @@ do
     # Guard: files clearly arrived but wget's log yielded nothing readable
     # (e.g. a different wget version's log format). New files are still
     # found from the listing, but re-published ones could be missed - say so.
-    comm_n="$(comm -13 before.txt after.txt | grep -c .)"
+    # Archives only: wget leaves its .listing index files in every folder, and
+    # they used to be counted, logged and queued as if they were new games.
+    grep -iE '\.(lha|lzx|zip)$' new_list.txt > new_list.tmp; mv new_list.tmp new_list.txt
+    comm_n="$(comm -13 before.txt after.txt | grep -ciE '\.(lha|lzx|zip)$')"
     done_n="$(grep -c . wget_done.txt)"
     if [ "$wget_status" -eq 0 ] && [ "${comm_n:-0}" -gt 0 ] && [ "${done_n:-0}" -eq 0 ]; then
         echo "$(date '+%Y-%m-%d %H:%M:%S') WARNING: couldn't read wget's download log - files re-published under the same name may be missed" >> "$logfile"
@@ -378,8 +558,7 @@ do
         if [ -s bad.txt ]; then
             sed "s|^|$(date '+%Y-%m-%d %H:%M:%S') CORRUPT download, fetching it again: |" bad.txt >> "$logfile"
             pushd "$dir" > /dev/null || exit 1
-            wget -nv -a "$dl_log" --mirror -np -nH --cut-dirs=2 --tries=3 --waitretry=10 \
-                 --timeout="$RP_DOWNLOAD_TIMEOUT" "$FTP_BASE/$dirpath" > /dev/null 2>&1
+            server_get "$dl_log" "Checking for updates in: $dir" "$dirpath" || true
             popd > /dev/null || exit 1
             : > gone.txt
             while IFS= read -r nf; do
@@ -459,15 +638,16 @@ do
     # date" unless we check its exit status - report the failure instead
     # of silently moving on.
     if [ "$wget_status" -ne 0 ]; then
-        printf "\r%-${maxlen}s | wget FAILED (exit %d) - check network/server\n" "Checking for updates in: $dir" "$wget_status"
+        printf '\r%-*s | FAILED - %s\n' "$maxlen" "Checking for updates in: $dir" "$DL_LAST_REASON"
         failed_dirs+=("$dir")
+        fail_kind="$DL_LAST_KIND"; fail_reason="$DL_LAST_REASON"
     else
         # Move cursor to start of line and re-print with count, lined up
-        printf "\r%-${maxlen}s | %d new files\n" "Checking for updates in: $dir" "$new_files"
+        printf "\r%-${maxlen}s | %-34s\n" "Checking for updates in: $dir" "$new_files new files"
         total_new_files=$((total_new_files + new_files))
     fi
 
-    rm -f before.txt after.txt wget_done.txt new_list.txt "$dl_log"
+    rm -f before.txt after.txt wget_done.txt new_list.txt "$snap.before" "$dl_log"
 done
 
 # Quarantine folders (one per day) are deleted after OLD_ARCHIVE_DAYS days.
@@ -492,12 +672,16 @@ ss=$((SECONDS%60))
 # not a confirmed up-to-date state.
 if [ "${#failed_dirs[@]}" -gt 0 ]; then
     echo
-    echo "ERROR: wget failed for ${#failed_dirs[@]} director(y/ies):" >&2
+    echo "ERROR: ${#failed_dirs[@]} of ${#dirs[@]} folder(s) could not be checked:" >&2
     printf '  %s\n' "${failed_dirs[@]}" >&2
-    echo "Check your network connection and re-run update.sh. Stopping - not" >&2
-    echo "continuing with extract/merge/sort." >&2
+    DL_LAST_KIND="$fail_kind"; DL_LAST_REASON="$fail_reason"
+    say_why
+    echo "  Nothing you have was changed. To build from what is already downloaded:" >&2
+    echo "    ./all.sh --skip-update" >&2
     exit 3
 fi
+
+rm -f "$RP_STATE_DIR/last_download_error"       # every folder was reached
 
 if [ "$total_new_files" -eq 0 ]; then
     echo

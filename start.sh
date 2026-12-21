@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# retroplay-suite: 2026.11.15.1   (every script in the set must carry the same stamp)
+# retroplay-suite: 2026.12.22.2   (every script in the set must carry the same stamp)
 # Remember where the user ran this from, before any cd: retroplay.conf is
 # looked for there first (see lib.sh).
 RP_INVOKED_FROM="${RP_INVOKED_FROM:-$PWD}"; export RP_INVOKED_FROM
@@ -93,6 +93,7 @@ show_usage_and_exit() {
   echo "  --refresh-artwork           Rewrite artwork for every game, not just gaps."
   echo
   echo "When something looks wrong"
+  echo "  --check-server        Can the download server be reached, and if not, why not."
   echo "  --why-build VARIANT   Why this collection would (or would not) be rebuilt."
   echo "  --why-artwork NAME    Where artwork for one game was looked for."
   echo "  --why-space           Where the disk space has gone."
@@ -363,7 +364,7 @@ NO_TOOLS_NEEDED=0
 for _a in "$@"; do
     case "$_a" in
         --status|--doctor|--why-*|--show-failed|--retry-failed|--unlock-stale|\
-        --plan|--dry-run|--test-notify|--support-bundle|--clean-backups)
+        --plan|--dry-run|--check-server|--test-notify|--support-bundle|--clean-backups)
             NO_TOOLS_NEEDED=1 ;;
     esac
 done
@@ -664,6 +665,9 @@ while [ $# -gt 0 ]; do
       ;;
     --install-missing-tools)
       shift    # handled before the checks above; nothing more to do here
+      ;;
+    --check-server)
+      exec "$SCRIPT_DIR/update.sh" --check
       ;;
     --doctor)
       exec "$SCRIPT_DIR/doctor.sh"

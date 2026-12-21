@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# retroplay-suite: 2026.11.15.1   (every script in the set must carry the same stamp)
+# retroplay-suite: 2026.12.22.2   (every script in the set must carry the same stamp)
 # Remember where the user ran this from, before any cd: retroplay.conf is
 # looked for there first (see lib.sh).
 RP_INVOKED_FROM="${RP_INVOKED_FROM:-$PWD}"; export RP_INVOKED_FROM
@@ -16,12 +16,14 @@ RP_INVOKED_FROM="${RP_INVOKED_FROM:-$PWD}"; export RP_INVOKED_FROM
 
 set -u
 DOCTOR_ARGS=("$@")
+DOCTOR_OFFLINE=0
 for _a in "$@"; do
     case "$_a" in
         -h|--help)
-            echo "Usage: doctor.sh [--color=MODE] [--quiet|--verbose]"
+            echo "Usage: doctor.sh [--color=MODE] [--quiet|--verbose] [--offline]"
             echo "Checks the setup and explains how to fix any problems. Changes nothing."
             echo "  --color=MODE   auto (default), always or never. NO_COLOR is honoured."
+            echo "  --offline      Don't contact the download server."
             echo "Exit status: 0 = no problems, 1 = problems found."
             exit 0 ;;
     esac
@@ -35,6 +37,7 @@ fi
 . "$SCRIPT_DIR/lib.sh"
 rp_load_config
 for _a in ${DOCTOR_ARGS[@]+"${DOCTOR_ARGS[@]}"}; do
+    [ "$_a" = "--offline" ] && { DOCTOR_OFFLINE=1; continue; }
     rp_common_opt "$_a" >/dev/null && continue
     echo "Unknown option: $_a (try --help)" >&2; exit 4
 done
@@ -78,7 +81,10 @@ else
 fi
 
 head_ "Required tools"
-for t in wget lha 7z unar; do
+if _wg="$(rp_find_wget)"; then good "wget ($("$_wg" --version 2>/dev/null | head -1))"
+else prob "$(rp_wget_problem)"; fi
+unset _wg
+for t in lha 7z unar; do
     if command -v "$t" >/dev/null 2>&1; then good "$t"
     else
         case "$t" in
@@ -89,7 +95,7 @@ for t in wget lha 7z unar; do
     fi
 done
 if command -v unlzx >/dev/null 2>&1; then good "unlzx"
-else prob "unlzx is missing (needed for .lzx archives)" "Build it from source: https://aminet.net/package/util/arc/unlzx"; fi
+else warn "unlzx is missing - .lzx archives will be tried with unar instead" "./setup.sh builds it, or from source: https://aminet.net/package/util/arc/unlzx"; fi
 
 head_ "Optional tools"
 flock_bin=""
@@ -176,6 +182,19 @@ if [ "$OS_TYPE" != "darwin" ]; then
     fi
     unset _u _l
 fi
+
+head_ "Download server"
+if [ "$DOCTOR_OFFLINE" -eq 1 ]; then good "not asked (--offline)"
+elif _sc="$(rp_server_check)"; then good "$(printf '%s\n' "$_sc" | tail -1)"
+else
+    warn "no answer that would let a download work:"
+    printf '%s\n' "$_sc" | sed 's/^/      /'
+    _k=other      # (the check ran in a subshell; its last line names the reason)
+    case "$_sc" in *banned*) _k=banned ;; *"address is open"*|*"already running"*|*"just now"*) _k=busy ;; *"places are taken"*) _k=full ;; *"carries the files"*) _k=data ;; *"refused the login"*) _k=login ;;
+        *"did not answer"*|*"said nothing"*) _k=connect ;; *"looked up"*) _k=dns ;; *"not on the server"*) _k=path ;; esac
+    echo "      $(rp_download_advice "$_k")"
+fi
+unset _sc _k
 
 head_ "Settings (retroplay.conf)"
 if [ -f "$RP_CONF_FILE" ]; then good "found retroplay.conf"

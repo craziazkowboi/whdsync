@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# retroplay-suite: 2026.11.15.1   (every script in the set must carry the same stamp)
+# retroplay-suite: 2026.12.22.2   (every script in the set must carry the same stamp)
 # Remember where the user ran this from, before any cd: retroplay.conf is
 # looked for there first (see lib.sh).
 RP_INVOKED_FROM="${RP_INVOKED_FROM:-$PWD}"; export RP_INVOKED_FROM
@@ -142,6 +142,9 @@ fi
 # One colour decision for the whole suite (NO_COLOR, --color, terminal or not).
 rp_set_colours
 rp_load_config
+# Set again now retroplay.conf has been read: the value given at the top was
+# taken before that, so DEMO_ART_ORDER was ignored when this was run by hand.
+DEMO_ART_PRIORITY="$RP_DEMO_ART_ORDER"
 rp_banner "merge.sh"
 # Artwork sets matched ONLY by the standard Covers|Screens|Titles/<Games|
 # Demos|Magazines>/<letter>/<game> layout. Every other set (iGame_art,

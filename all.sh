@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# retroplay-suite: 2026.11.15.1   (every script in the set must carry the same stamp)
+# retroplay-suite: 2026.12.22.2   (every script in the set must carry the same stamp)
 # Remember where the user ran this from, before any cd: retroplay.conf is
 # looked for there first (see lib.sh).
 RP_INVOKED_FROM="${RP_INVOKED_FROM:-$PWD}"; export RP_INVOKED_FROM
@@ -651,7 +651,7 @@ if [ "$DRY_RUN" -eq 0 ]; then
     rp_check_for_update
     rp_info '      checking the tools this run needs...'
     rp_require_tools lha 7z unar || fail "some tools this run needs are not on PATH - nothing was downloaded or changed"
-    command -v unlzx >/dev/null 2>&1 || rp_warn "unlzx is not installed - .lzx archives will be skipped (./setup.sh installs it)"
+    command -v unlzx >/dev/null 2>&1 || rp_warn "unlzx is not installed - .lzx archives will be tried with unar instead (./setup.sh installs it)"
     rp_require_bash4 || fail_with "$RP_EXIT_CONFIG" "cannot add artwork without bash 4 - nothing was downloaded or changed"
     rp_info '      checking the output folder is there...'
     rp_check_output_root || fail_with "$RP_EXIT_CONFIG" "the output folder did not pass its check (details above) - nothing was changed"
@@ -774,7 +774,11 @@ if [ "$SKIP_UPDATE" -eq 0 ]; then
         RP_CHILD=1 ./update.sh; ust=$?
         case "$ust" in
             0|2) ;;
-            3) fail_with "$RP_EXIT_REMOTE" "could not update from the Retroplay server (network or server problem) - will retry next run" ;;
+            3) # The reason goes into the report, the notification and --status.
+               _why="$(sed -n 's/^reason=//p' "$RP_STATE_DIR/last_download_error" 2>/dev/null | sed 's/[.]$//')"
+               _next="$(sed -n 's/^advice=//p' "$RP_STATE_DIR/last_download_error" 2>/dev/null)"
+               fail_with "$RP_EXIT_REMOTE" "could not update from the Retroplay server${_why:+ - $_why}. ${_next:-It will be tried again next run.} (To build from what is already downloaded: ./all.sh --skip-update)" ;;
+            130) fail_with "$RP_EXIT_INTERRUPTED" "interrupted" ;;
             4) fail_with "$RP_EXIT_CONFIG" "update.sh could not run (missing tool or bad setup - see above)" ;;
             *) fail "update.sh failed (exit $ust)" ;;
         esac
@@ -1184,6 +1188,9 @@ run_extract() {
     ( cd "$RP_DOWNLOAD_ROOT" && RP_EXTRACT_FAILED_LIST="$tmp" RP_CHILD=1 \
         bash "$SCRIPT_DIR/extract.sh" --called-from-all "$@" ); st=$?
     EXTRACT_SECS=$((EXTRACT_SECS + SECONDS - t0))
+    # extract.sh leaves its log where it ran. Only update batches moved it to
+    # logs/, so a full build could fail archives and report "No errors logged".
+    rescue_extract_log "$RP_DOWNLOAD_ROOT"; rm -f -- "$RP_DOWNLOAD_ROOT/extract_errors.log"
     [ -s "$tmp" ] && cat "$tmp" >> "$acc"
     rm -f "$tmp"
     case "$st" in
@@ -1635,6 +1642,12 @@ for g in ${G_SIG[@]+"${!G_SIG[@]}"}; do
             variant_row "${V_KEY[$i]}" "${vstart:-$SECONDS}" "updated"
         fi
         report "$line$gapnote"
+        # Which games? The question everyone asks next, so the report (and
+        # with it the notification) answers it - once, not per collection.
+        if [ "$i" = "$lead" ]; then
+            while IFS= read -r p; do report "    + $p"; done <<< "$(sed 's|.*/||; s/\.[^.]*$//' "$STAGE_ROOT/ok_$g.list" | LC_ALL=C sort | head -20)"
+            [ "$((narch - nfailed))" -gt 20 ] && report "    ...and $((narch - nfailed - 20)) more"
+        fi
     done
     rm -rf -- "$src"
 done
