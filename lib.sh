@@ -28,11 +28,22 @@ else
     RP_BASE_DIR="$SCRIPT_DIR"
 fi
 
-# The scripts start each other as ./update.sh and so on. Copying them through
-# an Amiga drive, a FAT stick or a network share drops the "executable" mark,
-# and every one of those would then fail with "Permission denied".
-for _c in "$SCRIPT_DIR"/*.sh; do
-    if [ -f "$_c" ] && [ ! -x "$_c" ]; then chmod +x "$SCRIPT_DIR"/*.sh 2>/dev/null; break; fi
+# Unpacking or copying the scripts through an Amiga drive, a FAT stick or a
+# network share drops the "executable" mark, and ./start.sh then says
+# "Permission denied". Put it back. Files that belong to somebody else (root,
+# after unpacking on the Pi's drive from the Amiga) need sudo for that: say so,
+# once a run. The scripts start each other with bash, so they work regardless.
+for _c in "$SCRIPT_DIR"/*.sh "$SCRIPT_DIR"/*.py; do
+    if [ ! -f "$_c" ] || [ -x "$_c" ]; then continue; fi
+    chmod +x "$_c" 2>/dev/null && continue
+    if [ -z "${RP_TOLD_CHMOD:-}" ]; then
+        export RP_TOLD_CHMOD=1
+        printf '%s\n' "NOTE: the scripts are not marked as executable, and this user may not change that." \
+            "      Type this once on the Pi:" \
+            "        cd \"$SCRIPT_DIR\"" \
+            "        sudo chmod +x *" >&2
+    fi
+    break
 done
 unset _c
 
@@ -1059,8 +1070,8 @@ rp_layout_problems() {
 # can do real damage - e.g. an older extract.sh recreating
 # Users/<you>/Downloads/Amiga/... inside retro_* - so the set is checked as
 # a whole. Prints each script whose stamp doesn't match this lib.sh.
-RP_SUITE_VERSION="2026.12.23.1"
-RP_RELEASE="0.9.4"                # the release these scripts belong to
+RP_SUITE_VERSION="2026.12.23.2"
+RP_RELEASE="0.9.5"                # the release these scripts belong to
 RP_SUITE_FILES="all.sh start.sh extract.sh merge.sh sort.sh update.sh quick.sh aga.sh ecs.sh rtg.sh doctor.sh install_cron.sh uninstall_deps.sh setup.sh artwork_sync.sh artwork_fetch.sh"
 
 rp_suite_mismatches() {
@@ -2321,8 +2332,8 @@ rp_support_bundle() {
     fi
 
     { rp_print_status 2>&1; } | rp_redact > "$d/status.txt"
-    if [ -x "$SCRIPT_DIR/doctor.sh" ]; then
-        NO_COLOR=1 "$SCRIPT_DIR/doctor.sh" --color=never 2>&1 | rp_redact > "$d/doctor.txt"
+    if [ -f "$SCRIPT_DIR/doctor.sh" ]; then
+        NO_COLOR=1 "$BASH" "$SCRIPT_DIR/doctor.sh" --color=never 2>&1 | rp_redact > "$d/doctor.txt"
     fi
 
     {

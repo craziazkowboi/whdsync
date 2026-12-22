@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# retroplay-suite: 2026.12.23.1   (every script in the set must carry the same stamp)
+# retroplay-suite: 2026.12.23.2   (every script in the set must carry the same stamp)
 # Started as "sh all.sh"? On a Mac that is bash; on Linux it is a smaller shell
 # that stops with "Syntax error". Either way, carry on in bash. (Plain sh only up to here.)
 case "${BASH_VERSION:-}:${SHELLOPTS:-}" in :*|*posix*) [ -n "${RP_IN_BASH:-}" ] || { RP_IN_BASH=1; export RP_IN_BASH; exec bash "$0" ${1+"$@"}; } ;; esac; unset RP_IN_BASH
@@ -450,13 +450,13 @@ fi
 
 # ---------------------------------------------------------------- 6. artwork
 step "6. Artwork packs"
-if [ -x "$SCRIPT_DIR/artwork_sync.sh" ]; then
+if [ -f "$SCRIPT_DIR/artwork_sync.sh" ]; then
     _have=0
     for _v in $RP_ARTWORK_PACKS; do [ -d "$RP_ARTWORK_ROOT/iGame_$(printf '%s' "$_v" | tr '[:lower:]' '[:upper:]')" ] && _have=1; done
     if [ "$_have" -eq 1 ]; then ok "artwork already present in ${RP_ARTWORK_ROOT##*/}/"
     elif [ "$DRY" -eq 1 ]; then echo "  + ./artwork_sync.sh --sync --all-artwork"
     elif yes_to "Download the artwork packs now (a few hundred MB)?" "y"; then
-        if ./artwork_sync.sh --sync --all-artwork --yes; then ok "artwork installed"
+        if "$BASH" ./artwork_sync.sh --sync --all-artwork --yes; then ok "artwork installed"
         else note "artwork could not be downloaded now - try later: ./start.sh --artwork-sync"; fi
     else
         ok "skipped - fetch it any time with ./start.sh --artwork-sync"
@@ -468,7 +468,7 @@ step "7. Nightly update"
 if command -v crontab >/dev/null 2>&1 && crontab -l 2>/dev/null | grep -q "retroplay-all-sh"; then
     ok "nightly run already installed"
     # refresh it so it remembers this terminal's PATH and uses --cron
-    [ "$DRY" -eq 1 ] || ./install_cron.sh > /dev/null 2>&1
+    [ "$DRY" -eq 1 ] || "$BASH" ./install_cron.sh > /dev/null 2>&1
 else
     case "$CRON_CHOICE" in
         yes) do_cron=1 ;;
@@ -477,7 +477,7 @@ else
     esac
     if [ "$do_cron" -eq 1 ]; then
         if [ "$DRY" -eq 1 ]; then echo "  + ./install_cron.sh"
-        elif ./install_cron.sh > /dev/null 2>&1; then setup_note wrote_cron; ok "nightly run installed (2am)"
+        elif "$BASH" ./install_cron.sh > /dev/null 2>&1; then setup_note wrote_cron; ok "nightly run installed (2am)"
         else bad "installing the nightly run failed - try ./install_cron.sh"; fi
     else
         ok "skipped (run ./install_cron.sh any time)"
@@ -506,7 +506,7 @@ fi
 
 step "9. Checking everything"
 if [ "$DRY" -eq 1 ]; then echo "  + ./doctor.sh"; exit 0; fi
-./doctor.sh; dst=$?
+"$BASH" ./doctor.sh; dst=$?
 echo
 finish_setup() {
     setup_note complete

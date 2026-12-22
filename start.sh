@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# retroplay-suite: 2026.12.23.1   (every script in the set must carry the same stamp)
+# retroplay-suite: 2026.12.23.2   (every script in the set must carry the same stamp)
 # Started as "sh all.sh"? On a Mac that is bash; on Linux it is a smaller shell
 # that stops with "Syntax error". Either way, carry on in bash. (Plain sh only up to here.)
 case "${BASH_VERSION:-}:${SHELLOPTS:-}" in :*|*posix*) [ -n "${RP_IN_BASH:-}" ] || { RP_IN_BASH=1; export RP_IN_BASH; exec bash "$0" ${1+"$@"}; } ;; esac; unset RP_IN_BASH
@@ -54,7 +54,7 @@ for _a in "$@"; do
         *) _only=0 ;;
     esac
 done
-if [ "$INSTALL_MISSING_TOOLS" -eq 1 ] && [ "$_only" -eq 1 ]; then exec "$SCRIPT_DIR/setup.sh" --tools; fi
+if [ "$INSTALL_MISSING_TOOLS" -eq 1 ] && [ "$_only" -eq 1 ]; then exec "$BASH" "$SCRIPT_DIR/setup.sh" --tools; fi
 unset _a _only
 
 # --help anywhere on the line means help, not "run this, then show help":
@@ -203,9 +203,9 @@ show_usage_and_exit() {
 case "${1:-}" in
     --artwork-status|--artwork-plan|--artwork-sync|--artwork-verify|--artwork-rollback)
         _art_cmd="--${1#--artwork-}"; shift
-        exec "$SCRIPT_DIR/artwork_sync.sh" "$_art_cmd" "$@" ;;
-    --setup)    shift; exec "$SCRIPT_DIR/setup.sh" "$@" ;;
-    --schedule) shift; exec "$SCRIPT_DIR/install_cron.sh" "$@" ;;
+        exec "$BASH" "$SCRIPT_DIR/artwork_sync.sh" "$_art_cmd" "$@" ;;
+    --setup)    shift; exec "$BASH" "$SCRIPT_DIR/setup.sh" "$@" ;;
+    --schedule) shift; exec "$BASH" "$SCRIPT_DIR/install_cron.sh" "$@" ;;
 esac
 
 # Shared helpers (retroplay.conf settings, dependency tracking, pending
@@ -561,11 +561,11 @@ while [ $# -gt 0 ]; do
       shift    # handled before the checks above; nothing more to do here
       ;;
     --check-server)
-      exec "$SCRIPT_DIR/update.sh" --check
+      exec "$BASH" "$SCRIPT_DIR/update.sh" --check
       ;;
     --doctor)
       shift
-      exec "$SCRIPT_DIR/doctor.sh" ${1+"$@"}
+      exec "$BASH" "$SCRIPT_DIR/doctor.sh" ${1+"$@"}
       ;;
     --status)
       rp_print_status
@@ -618,7 +618,7 @@ while [ $# -gt 0 ]; do
       # merge.sh already explains artwork matching; this is just the name
       # people look for, pointed at the same code.
       rp_require_option_value "$1" "$#" "${2:-}"
-      exec "$SCRIPT_DIR/merge.sh" --why "$2"
+      exec "$BASH" "$SCRIPT_DIR/merge.sh" --why "$2"
       ;;
     --unlock-stale)
       # Shows who holds the run lock and removes it ONLY when the run that
@@ -834,7 +834,7 @@ if [ -z "$ACTION" ]; then
       REBUILD_OPT=1
       ;;
     8)
-      exec "$SCRIPT_DIR/doctor.sh"
+      exec "$BASH" "$SCRIPT_DIR/doctor.sh"
       ;;
     9)
       rp_print_status
@@ -895,11 +895,6 @@ check_script() {
     echo "Script directory: $SCRIPT_DIR"
     exit 1
   fi
-  if [ ! -x "$script_path" ]; then
-    echo "ERROR: Script is not executable: $script_path"
-    echo "Run: chmod +x $script_path"
-    exit 1
-  fi
 }
 
 # ----- Helper function: Run subscript with debug output -----
@@ -916,7 +911,7 @@ run_sub() {
 
   check_script "$script_path"
 
-  "$script_path" "$@"
+  "$BASH" "$script_path" "$@"
 }
 
 # Build the merge.sh argument list from whatever the user specified.
@@ -1042,7 +1037,7 @@ if [ "$ACTION" = "auto" ]; then
   [ -n "$JOBS_OPT" ] && engine_args+=(--jobs "$JOBS_OPT")
 
   DELEGATED_AUTO=1
-  if ./all.sh "${engine_args[@]}"; then AUTO_EXIT=0; else AUTO_EXIT=$?; fi
+  if "$BASH" ./all.sh "${engine_args[@]}"; then AUTO_EXIT=0; else AUTO_EXIT=$?; fi
   [ "$AUTO_EXIT" -ne 0 ] && echo "Result: $(rp_exit_meaning "$AUTO_EXIT")"
 
   # Nothing new: offer the menu instead (interactive runs only).
@@ -1058,7 +1053,7 @@ if [ "$ACTION" = "auto" ]; then
     [ -n "$DEMO_ART_OPT" ] && fallback_args+=(--demo-art "$DEMO_ART_OPT")
     [ "$DETOX_EXPLICIT" = "no" ] && fallback_args+=(--no-detox)
     [ "$DEBUG_MODE" -eq 1 ] && fallback_args+=(--debug)
-    exec ./start.sh "${fallback_args[@]}"
+    exec "$BASH" ./start.sh "${fallback_args[@]}"
   fi
 
 elif [ "$ACTION" = "merge" ]; then

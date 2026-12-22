@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# retroplay-suite: 2026.12.23.1   (every script in the set must carry the same stamp)
+# retroplay-suite: 2026.12.23.2   (every script in the set must carry the same stamp)
 # Started as "sh all.sh"? On a Mac that is bash; on Linux it is a smaller shell
 # that stops with "Syntax error". Either way, carry on in bash. (Plain sh only up to here.)
 case "${BASH_VERSION:-}:${SHELLOPTS:-}" in :*|*posix*) [ -n "${RP_IN_BASH:-}" ] || { RP_IN_BASH=1; export RP_IN_BASH; exec bash "$0" ${1+"$@"}; } ;; esac; unset RP_IN_BASH
@@ -324,7 +324,7 @@ elif [ -d "$SCRIPT_DIR/TinyLauncher" ]; then warn "TinyLauncher is still beside 
 fi
 
 head_ "Artwork packs (downloaded)"
-if [ -x "$SCRIPT_DIR/artwork_sync.sh" ]; then
+if [ -f "$SCRIPT_DIR/artwork_sync.sh" ]; then
     # rp_artwork_installed is the one rule for "is this pack here", shared with
     # update.sh and all.sh. The copy that used to live here mapped AGA_Laced to
     # iGame_AGA_Laced - a folder that does not exist - and so reported the

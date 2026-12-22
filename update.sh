@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# retroplay-suite: 2026.12.23.1   (every script in the set must carry the same stamp)
+# retroplay-suite: 2026.12.23.2   (every script in the set must carry the same stamp)
 # Started as "sh all.sh"? On a Mac that is bash; on Linux it is a smaller shell
 # that stops with "Syntax error". Either way, carry on in bash. (Plain sh only up to here.)
 case "${BASH_VERSION:-}:${SHELLOPTS:-}" in :*|*posix*) [ -n "${RP_IN_BASH:-}" ] || { RP_IN_BASH=1; export RP_IN_BASH; exec bash "$0" ${1+"$@"}; } ;; esac; unset RP_IN_BASH
@@ -139,7 +139,7 @@ WGET="$(rp_find_wget)" || { rp_error "$(rp_wget_problem)"; exit 4; }
 missing_art="$(rp_artwork_missing | tr '\n' ' ')"
 if [ -n "$missing_art" ]; then
     echo "Artwork not installed yet for: $missing_art"
-    if [ -x "$SCRIPT_DIR/artwork_sync.sh" ]; then
+    if [ -f "$SCRIPT_DIR/artwork_sync.sh" ]; then
         echo "  Don't worry - all.sh downloads and installs these before it builds."
         echo "  To do it now:  ./start.sh --artwork-sync        (everything)"
         echo "             or:  ./start.sh --artwork-sync --for aga"

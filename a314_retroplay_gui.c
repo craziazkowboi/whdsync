@@ -104,8 +104,8 @@
 
 #include <string.h>
 
-#define APP_RELEASE  "0.9.4"
-const char versionTag[] = "$VER: A314RetroplayGUI 0.9.4 (23.12.2026)";
+#define APP_RELEASE  "0.9.5"
+const char versionTag[] = "$VER: A314RetroplayGUI 0.9.5 (23.12.2026)";
 
 /* Room for the ASL requester and a deep drawer walk. SAS/C and libnix read
    this; the icon asks for the same from Workbench. */
@@ -5083,6 +5083,9 @@ static const char *const helpText[] = {
     "\"Unknown command\": what \"Pi command\" on the Set-up page",
     "says is not in C: on this Amiga. With the A314 software it",
     "is pi.",
+    "\"Permission denied\": on the Pi, go to the folder you put",
+    "the scripts in, such as whdsync/scripts, and type",
+    "   sudo chmod +x *",
     "\"The A314 did not answer\": the Pi is still starting, or",
     "its A314 service is not running.",
     "On Workbench 1.3 the Run command has to be in C: as well.",

@@ -1,0 +1,18 @@
+# Your collection, settings and state: never part of the repository
+artwork/
+build/
+downloads/
+logs/
+reports/
+retroplay.conf
+retroplay.conf.bak
+retroplay.conf.new
+# What the window on the Amiga writes beside itself
+A314RetroplayGUI.prefs
+A314RetroplayGUI_*.txt
+.retroplay/
+.retroplay_*
+.all.lock*
+__pycache__/
+*.zip
+.DS_Store

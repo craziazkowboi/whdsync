@@ -1,0 +1,441 @@
+/* Runs a314_retroplay_gui.c's own code on the build machine, with a fake
+   AmigaDOS underneath (files map to the current folder) and no window. Used
+   by tests/run_tests.sh, which compiles it against amiga_stub.h:
+       harness <scenario>     exit 0 = every check in it passed
+   PROGDIR: is the current folder, so run it inside a scratch folder that
+   holds the retroplay.conf to work on. */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#define timeval amiga_timeval      /* the system has one of its own */
+#define main gui_main
+#include "a314_retroplay_gui.c"
+#undef main
+
+static struct RootNode root; static struct DosInfo info; static struct DosLibrary dosLib;
+struct DosLibrary *DOSBase = &dosLib;
+/* the list of drives, disks and assigns DOS keeps */
+static void drive(const char *name) {
+    struct DeviceList *d = (struct DeviceList *)calloc(1, sizeof *d);
+    char *b = (char *)calloc(1, 40);
+    b[0] = (char)strlen(name); strcpy(b + 1, name);
+    d->dl_Name = MKBADDR(b); d->dl_Next = info.di_DevInfo; info.di_DevInfo = MKBADDR(d);
+    root.rn_Info = MKBADDR(&info); dosLib.dl_Root = &root;
+}
+static void mapname(const char *in, char *out) {
+    if (!strncmp(in, "PROGDIR:", 8)) sprintf(out, "./%s", in + 8);
+    else strcpy(out, in);
+}
+/* ---- fake DOS on stdio ---- */
+BPTR Open(STRPTR n, LONG mode) { char p[512];
+  if (!strcmp((char *)n, "NIL:")) return MKBADDR(calloc(1, sizeof(struct FileHandle)));
+  mapname((char *)n, p); return (BPTR)fopen(p, mode == MODE_OLDFILE ? "r" : "w"); }
+LONG Close(BPTR f) { return fclose((FILE *)f) == 0; }
+LONG Read(BPTR f, APTR b, LONG n) { return (LONG)fread(b, 1, n, (FILE *)f); }
+LONG Write(BPTR f, APTR b, LONG n) { return (LONG)fwrite(b, 1, n, (FILE *)f); }
+LONG DeleteFile(STRPTR n) { char p[512]; mapname((char *)n, p); return remove(p) == 0; }
+LONG Rename(STRPTR a, STRPTR b) { char p[512], q[512]; struct stat st; mapname((char *)a, p); mapname((char *)b, q);
+  if (stat(q, &st) == 0) return 0;            /* AmigaDOS: never overwrites */
+  return rename(p, q) == 0; }
+/* A lock knows its path, for the way up. Two disks: the Amiga's, and the Pi's */
+struct NamedLock { struct FileLock fl; char path[512]; };
+static BPTR lockOn(const char *n) { struct NamedLock *l = (struct NamedLock *)calloc(1, sizeof *l);
+  strcpy(l->path, n); l->fl.fl_Volume = !strncmp(n, "PI0:", 4) ? 2 : 1; return MKBADDR(l); }
+BPTR Lock(STRPTR n, LONG m) { char p[512]; struct stat st; mapname((char *)n, p); return stat(p, &st) == 0 ? lockOn((char *)n) : 0; }
+void UnLock(BPTR l) { free(BADDR(l)); } BPTR DupLock(BPTR l) { return 0; } BPTR CurrentDir(BPTR l) { return 0; }
+BPTR ParentDir(BPTR l) { char p[512], *e; strcpy(p, ((struct NamedLock *)BADDR(l))->path);
+  if (!*p || p[strlen(p) - 1] == ':') return 0;
+  if ((e = strrchr(p, '/')) != NULL) *e = 0; else if ((e = strchr(p, ':')) != NULL) e[1] = 0; else return 0;
+  return lockOn(p); }
+LONG Examine(BPTR l, struct FileInfoBlock *f) { const char *p = ((struct NamedLock *)BADDR(l))->path, *e = strrchr(p, '/');
+  if (!e) e = strchr(p, ':'); strcpy((char *)f->fib_FileName, e ? e + 1 : p); f->fib_DirEntryType = 2; return 1; }
+LONG ExNext(BPTR l, struct FileInfoBlock *f) { return 0; }
+BPTR CreateDir(STRPTR n) { return 0; } LONG SetProtection(STRPTR n, LONG p) { return 1; } LONG IoErr(void) { return 0; }
+LONG SetFileDate(STRPTR n, struct DateStamp *d) { return 1; } LONG SetComment(STRPTR n, STRPTR c) { return 1; }
+struct MsgPort *DeviceProc(STRPTR n) { return NULL; }
+static long seconds = 0;      /* the time, as the scenario wants it */
+struct DateStamp *DateStamp(struct DateStamp *d) { memset(d, 0, sizeof *d); d->ds_Minute = seconds / 60; d->ds_Tick = seconds % 60 * 50; return d; }
+LONG Execute(STRPTR s, BPTR a, BPTR b) { return 0; } LONG SystemTagList(STRPTR c, struct TagItem *t) { return -1; }
+static int started = 0;
+struct MsgPort *CreateProc(STRPTR n, LONG p, BPTR s, LONG k) { started++; return (struct MsgPort *)&started; }
+struct Process *CreateNewProc(struct TagItem *t) { started++; starting = NULL; return (struct Process *)&started; }
+/* ---- fake exec: one queue of packets in, one of answers out ---- */
+APTR AllocMem(ULONG n, ULONG f) { return calloc(1, n); } void FreeMem(APTR p, ULONG n) { free(p); }
+BYTE AllocSignal(LONG n) { return 20; } void FreeSignal(LONG n) {}
+static struct Process self; struct Task *FindTask(STRPTR n) { return (struct Task *)&self; }
+void Forbid(void) {} void Permit(void) {} void Signal(struct Task *t, ULONG s) {} ULONG Wait(ULONG s) { return 0; }
+static struct Con *to = NULL;  /* whose console the packets go to; NULL: the run shown */
+static struct Message *inbox[16]; static int nIn = 0, atIn = 0; static struct DosPacket *answered = NULL;
+struct Message *GetMsg(struct MsgPort *p) { return (to ? to : cur) && p == (to ? to : cur)->port && atIn < nIn ? inbox[atIn++] : NULL; }
+void PutMsg(struct MsgPort *p, struct Message *m) { answered = (struct DosPacket *)m->mn_Node.ln_Name; }
+void ReplyMsg(struct Message *m) {} struct Message *WaitPort(struct MsgPort *p) { return NULL; }
+struct Library *OpenLibrary(STRPTR n, ULONG v) { return NULL; } void CloseLibrary(struct Library *l) {}
+BYTE OpenDevice(STRPTR n, ULONG u, struct IORequest *r, ULONG f) { return 1; } void CloseDevice(struct IORequest *r) {}
+void SendIO(struct IORequest *r) {} struct IORequest *CheckIO(struct IORequest *r) { return NULL; }
+BYTE WaitIO(struct IORequest *r) { return 0; } void AbortIO(struct IORequest *r) {}
+/* ---- no screen: nothing may be drawn without a window ---- */
+static int drew = 0;
+void SetAPen(struct RastPort *r, ULONG p) { drew++; } void SetBPen(struct RastPort *r, ULONG p) { drew++; } void SetDrMd(struct RastPort *r, ULONG p) { drew++; }
+void Move(struct RastPort *r, LONG x, LONG y) { drew++; } LONG Text(struct RastPort *r, STRPTR s, ULONG n) { drew++; return 0; }
+void RectFill(struct RastPort *r, LONG a, LONG b, LONG c, LONG d) { drew++; }
+struct TextFont *OpenFont(struct TextAttr *t) { return NULL; } void CloseFont(struct TextFont *f) {} LONG SetFont(struct RastPort *r, struct TextFont *f) { return 0; }
+struct Window *OpenWindow(struct NewWindow *n) { return NULL; } struct Window *OpenWindowTagList(struct NewWindow *n, struct TagItem *t) { return NULL; } void CloseWindow(struct Window *w) {}
+void SetWindowTitles(struct Window *w, UBYTE *a, UBYTE *b) {} void BeginRefresh(struct Window *w) {} void EndRefresh(struct Window *w, LONG l) {}
+BOOL AutoRequest(struct Window *w, struct IntuiText *a, struct IntuiText *b, struct IntuiText *c, ULONG d, ULONG e, ULONG f, ULONG g) { return 0; }
+LONG GetScreenData(APTR a, ULONG n, ULONG t, struct Screen *s) { return 0; } struct Screen *LockPubScreen(STRPTR n) { return NULL; } void UnlockPubScreen(STRPTR n, struct Screen *s) {}
+struct DrawInfo *GetScreenDrawInfo(struct Screen *s) { return NULL; } void FreeScreenDrawInfo(struct Screen *s, struct DrawInfo *d) {}
+APTR AllocAslRequest(ULONG t, struct TagItem *g) { return NULL; } void FreeAslRequest(APTR r) {} BOOL AslRequest(APTR r, struct TagItem *t) { return 0; }
+LONG RawKeyConvert(struct InputEvent *e, STRPTR b, LONG n, APTR k) { return 0; }
+
+/* ---- helpers for the scenarios ---- */
+static struct Setting *S(const char *k) { struct Setting *s; for (s = settings; s->key; s++) if (!strcmp(s->key, k)) return s; abort(); }
+static void put(struct Widget *w, const char *s) { SetT(w, s); }
+static int fails = 0;
+static void check(const char *what, int ok) { printf("  %s %s\n", ok ? "PASS" : "FAIL", what); if (!ok) fails++; }
+static const char *L(int n) { return logLine[n] + 1; }
+static int said(const char *t) { int i; for (i = nLog > 8 ? nLog - 8 : 0; i < nLog; i++) if (strstr(L(i), t)) return 1; return 0; }
+static const char *ask(const char *t) { return askText && strstr(askText, t) ? "yes" : NULL; }
+static struct StandardPacket pk; static struct MsgPort sender;
+static struct DosPacket *send(LONG type, LONG a1, LONG a2, LONG a3) {
+  memset(&pk, 0, sizeof pk); pk.sp_Msg.mn_Node.ln_Name = (char *)&pk.sp_Pkt; pk.sp_Pkt.dp_Link = &pk.sp_Msg; pk.sp_Pkt.dp_Port = &sender;
+  pk.sp_Pkt.dp_Type = type; pk.sp_Pkt.dp_Arg1 = a1; pk.sp_Pkt.dp_Arg2 = a2; pk.sp_Pkt.dp_Arg3 = a3;
+  answered = NULL; nIn = atIn = 0; inbox[nIn++] = &pk.sp_Msg; RunPackets(); return answered; }
+static void out(const char *s) { send(ACTION_WRITE, 0, (LONG)s, (LONG)strlen(s)); }
+static void over(void) { send(ACTION_END, 0, 0, 0); send(ACTION_END, 0, 0, 0); cur->busy = FALSE; if (RunOver()) FinishRun(); }
+static void fits(const char *kind, const char *s, int max, int *bad) {
+  if (s && (int)strlen(s) > max) { printf("    too long (%d > %d): %s %s\n", (int)strlen(s), max, kind, s); (*bad)++; } }
+
+int main(int argc, char **argv) {
+  const char *scenario = argc > 1 ? argv[1] : "";
+  char cmd[CMD_SIZE], why[LINE_SIZE];
+  int i, bad = 0;
+  if (!strcmp(scenario, "mount") || !strcmp(scenario, "copy")) { drive("SYS"); drive("DEVS"); drive("L"); drive("Ram Disk"); drive("RAM"); } else drive("PI0");
+  v36 = TRUE; SetPaths(); LoadPrefs(); SetConfPaths(); LoadConf(); BuildUI(); NavList(); RefreshTaskPage(); UpdateButtons();
+  if (!strcmp(scenario, "nochange")) {
+    check("no change: SaveConf succeeds", SaveConf());
+    check("...and says nothing changed", strstr(L(nLog - 2), "nothing has changed") || strstr(L(nLog - 1), "nothing has changed"));
+  } else if (!strcmp(scenario, "edits")) {
+    SetV(S("DOWNLOAD_TIMEOUT")->obj, 120);
+    SetV(S("VARIANTS")->box[4], 0);                       /* drop ecs-laced */
+    SetV(S("ART_ORDER")->obj, 2);                         /* Covers,Screens,Titles */
+    put(S("NTFY_TOPIC")->obj, "my-topic_1");
+    SetV(S("JOBS")->obj, 4);
+    SetV(S("ARTWORK_TIMEOUT")->obj, 0);                   /* no limit */
+    SetV(S("AMIGA_NAMES")->obj, 0);
+    SetV(S("MIRROR_DIRS")->box[5], 1);                    /* add betas */
+    put(S("DOWNLOAD_HOSTS")->obj, "ftp.grandis.nu");
+    SetV(S("DOWNLOAD_PAUSE")->obj, 2);
+    check("edits: SaveConf succeeds", SaveConf());
+    check("...nothing left to save afterwards", !AnySettingChanged());
+  } else if (!strcmp(scenario, "clear")) {
+    put(S("OUTPUT_ROOT")->obj, "/mnt/ssd"); put(S("NTFY_TOPIC")->obj, "");
+    put(S("DOWNLOAD_HOSTS")->obj, "x.example");
+    check("a text setting can be changed and saved", SaveConf());
+    put(S("OUTPUT_ROOT")->obj, ""); put(S("DOWNLOAD_HOSTS")->obj, "");
+    check("clearing a text setting is saved, not ignored", SaveConf());
+    check("...as the default, which the field then shows", !strcmp(S("OUTPUT_ROOT")->raw, ".") && !strcmp(T(S("OUTPUT_ROOT")->obj), "."));
+    check("...and nothing then looks unsaved", !AnySettingChanged());
+  } else if (!strcmp(scenario, "unsafe")) {
+    put(S("NTFY_TOPIC")->obj, "a\"b;rm");
+    check("unsafe text is refused", !SaveConf());
+    check("...with a message naming the setting", ask("ntfy topic") != NULL);
+  } else if (!strcmp(scenario, "emptylist")) {
+    for (i = 0; i < 5; i++) SetV(S("VARIANTS")->box[i], 0);
+    check("no collection ticked is refused", !SaveConf());
+  } else if (!strcmp(scenario, "keep")) {
+    check("a value the window doesn't offer shows as 'as it is'", S("ART_ORDER")->init == S("ART_ORDER")->nvalues);
+    SetV(S("SPACE_FACTOR")->obj, 4);
+    check("saving another setting succeeds", SaveConf());
+  } else if (!strcmp(scenario, "tokens")) {
+    SetV(S("VARIANTS")->box[2], 1);                       /* add rtg */
+    check("unknown collection kept", SaveConf());
+  } else if (!strcmp(scenario, "lines")) {
+    /* the output reader: colour codes, a redrawn progress bar, UTF-8, and
+       Latin-1 as the A314 pi command sends it */
+    const char *in = "\033[1;32mGreen\033[0m text\n"
+                     "Extracting: [#    ] 10%\rExtracting: [#####] 100%\n"
+                     "  \xE2\x9C\x93 caf\xC3\xA9 \xE2\x80\x94 Zo\xC3\xAB \xE2\x86\x92 ok\n"
+                     "tab\there\r\n" "Caf\xE9 Noir, Zo\xEB\n" RC_SENTINEL "5\n";
+    const char *p; for (p = in; *p; p++) FeedByte((unsigned char)*p);
+    check("colour codes removed", !strcmp(L(0), "Green text"));
+    check("a redrawn progress bar keeps its final state", !strcmp(L(1), "Extracting: [#####] 100%"));
+    check("UTF-8 becomes Latin-1, symbols become plain characters", !strcmp(L(2), "  + caf\xE9 - Zo\xEB > ok"));
+    check("tabs expand, CR LF ends a line", !strcmp(L(3), "tab     here"));
+    check("Latin-1 letters stay as they are", !strcmp(L(4), "Caf\xE9 Noir, Zo\xEB"));
+    check("the exit code line is read, not shown", runRc == 5 && nLog == 5);
+  } else if (!strcmp(scenario, "cmd")) {
+#define RUN "pi python3 /home/pi/whdsync/a314_run.py "
+    put(strPiCmd, "pi"); put(strPiScripts, "/home/pi/whdsync");
+    SetV(rdSimple, 2);
+    check("simple AGA", BuildSimple(cmd, sizeof cmd, why, sizeof why) && !strcmp(cmd, RUN "aga.sh"));
+    SetV(rdSimple, 0);
+    check("simple All", BuildSimple(cmd, sizeof cmd, why, sizeof why) && !strcmp(cmd, RUN "all.sh"));
+    SetV(rdTask, T_SYNC); SetV(cyVariant, 4);
+    SetV(chkOpt[O_SKIPUPDATE], 1); SetV(chkOpt[O_REFRESH], 1); SetV(chkOpt[O_ONLYMISSING], 1);
+    SetV(chkOpt[O_SKIPCHK], 1);  /* sort-only: must be left out of a sync */
+    SetV(cyArt, 3); SetV(slJobs, 2); SetV(cyFs, 2);
+    check("advanced sync", BuildAdvanced(cmd, sizeof cmd, why, sizeof why) && (printf("    %s\n", cmd), 1) &&
+      !strcmp(cmd, RUN "start.sh --sync --aga-laced --skip-update --refresh-artwork --ffs --art Covers,Screens,Titles --jobs 2"));
+    SetV(rdTask, T_SORT);
+    check("advanced sort only takes the sort options", BuildAdvanced(cmd, sizeof cmd, why, sizeof why) && (printf("    %s\n", cmd), 1) &&
+      !strcmp(cmd, RUN "start.sh --sort --skipchk --ffs --jobs 2"));
+    SetV(rdTask, T_MERGE); SetV(chkOpt[O_REFRESH], 0);
+    check("merge with only-missing", BuildAdvanced(cmd, sizeof cmd, why, sizeof why) && strstr(cmd, " --merge --aga-laced --only-missing") != NULL);
+    put(strPiScripts, "/home/pi/my whdsync");
+    check("a folder with a space is quoted", BuildSimple(cmd, sizeof cmd, why, sizeof why) && !strcmp(cmd, "pi python3 \"/home/pi/my whdsync/a314_run.py\" all.sh"));
+    put(strPiScripts, "/x;reboot");
+    check("an unsafe scripts folder is refused", !BuildSimple(cmd, sizeof cmd, why, sizeof why));
+    put(strPiScripts, "/home/pi/whdsync");
+    check("check server", BuildInfo(cmd, sizeof cmd, "--check-server", why, sizeof why) && !strcmp(cmd, RUN "start.sh --check-server"));
+  } else if (!strcmp(scenario, "tools")) {
+    for (i = 0; tools[i].label; i++) printf("%s\n", tools[i].option);
+    return 0;
+  } else if (!strcmp(scenario, "server")) {
+    /* "Check server", with the packets the A314 pi command sends */
+    struct FileHandle *f = (struct FileHandle *)calloc(1, sizeof *f);
+    char key = 0;
+    DoAction(ID_SERVER);
+    check("Check server starts a run and opens the Server page", started == 1 && runState == 1 && page == P_SERVER && serverState == 1);
+    check("its input is a console, as the pi command insists; its output is not",
+          ((struct FileHandle *)BADDR(cur->in))->fh_Port != NULL && ((struct FileHandle *)BADDR(cur->out))->fh_Port == NULL);
+    check("a second channel to the console can be opened", send(ACTION_FINDOUTPUT, MKBADDR(f), 0, 0)->dp_Res1 == DOSTRUE && cur->open == 3);
+    send(ACTION_END, 0, 0, 0);
+    check("raw mode is granted", send(ACTION_SCREEN_MODE, DOSTRUE, 0, 0)->dp_Res1 == DOSTRUE);
+    check("\"is a key waiting?\" is held back, not answered at once", send(ACTION_WAIT_CHAR, 100000, 0, 0) == NULL);
+    AnswerWaits(); RunTick(); check("...and answered No at the next tick", answered && answered->dp_Res1 == DOSFALSE);
+    check("a request it doesn't know is refused, not ignored", send(4711, 0, 0, 0)->dp_Res2 == ERROR_ACTION_NOT_KNOWN);
+    out("Asking the Retroplay server for a listing (nothing is downloaded)...\r\n");
+    out("ftp2.grandis.nu: every one of the anonymous account's places is taken\r\nNext: Wait a wh");
+    out("ile.\r\n\r\n" RC_SENTINEL "3\r\n"); over();
+    check("a problem is shown with its reason and what to do", serverState == 3 && serverLines == 2 && !strncmp(serverLine[0], "ftp2", 4) && !strcmp(serverLine[1], "Next: Wait a while."));
+    check("...and the window is ready for the next run", runState == 0 && !(btStart->flags & WF_OFF) && (btStop->flags & WF_OFF));
+    DoAction(ID_SERVER); out("ftp2.grandis.nu: working\r\nDownloads should work.\r\n" RC_SENTINEL "0\r\n"); over();
+    check("a server that works is shown as working", serverState == 2 && serverLines == 2);
+    DoAction(ID_SERVER); out("python3: can't open file '/home/pi/whdsync/a314_run.py': [Errno 2] No such file or directory\r\n"); over();
+    check("scripts too old or in the wrong folder: it says so", serverState == 3 && strstr(serverLine[0], RUNNER) != NULL);
+    DoAction(ID_SERVER); out("pi: Unknown command\n"); over();
+    check("no pi command: it says where to set it", serverState == 3 && strstr(serverLine[0], "Pi command") != NULL);
+    /* Stop types Ctrl-C */
+    DoAction(ID_STATUS); send(ACTION_WAIT_CHAR, 100000, 0, 0); DoAction(ID_STOP);
+    check("Stop: a key is waiting", answered && answered->dp_Res1 == DOSTRUE);
+    check("...and it is Ctrl-C", send(ACTION_READ, 0, (LONG)&key, 1)->dp_Res1 == 1 && key == 3);
+    check("...once", send(ACTION_READ, 0, (LONG)&key, 1)->dp_Res1 == 0);
+    out(RC_SENTINEL "130\r\n"); over();
+    check("...and the run ends as stopped", runState == 0 && strstr(statusText, "stopped") != NULL);
+  } else if (!strcmp(scenario, "stuck")) {
+    /* A run that won't end: Stop and closing must work all the same */
+    struct Con *old, *first; int before;
+    char key = 0;
+    put(strPiScripts, "/home/pi/whdsync");
+    DoAction(ID_STATUS); first = old = cur;
+    out("Checking\r\n");
+    DoAction(ID_STOP); seconds = 30; RunTick();
+    check("Stop waits for the Pi to tidy up, and says how to cut it off", runState == 1 && strstr(statusText, "Stop again") != NULL);
+    DoAction(ID_STOP); check("Stop again: the input has ended", cur->key == 3 && send(ACTION_READ, 0, (LONG)&key, 1)->dp_Res1 == 0);
+    check("...and a third time changes nothing", (DoAction(ID_STOP), runState == 1 && cur->key == 3));
+    seconds = 33; RunTick(); check("...it gets a few seconds", runState == 1);
+    before = started; seconds = 36; RunTick();
+    check("then the window lets go: its buttons are back", runState == 0 && !(btStart->flags & WF_OFF) && (btStop->flags & WF_OFF) && cur == NULL);
+    check("...and the Pi is told by another way", started == before + 1 && !strcmp(con[1].cmd, "pi python3 /home/pi/whdsync/a314_run.py --stop"));
+    check("...it keeps off the Pi's disk until the Pi speaks again", piDeaf);
+    to = old; before = nLog; out("late words\r\n");
+    check("what the old run still says is taken, and not shown", answered && answered->dp_Res1 == 12 && nLog == before);
+    check("...and its key question gets \"yes\", so that it reads the end", send(ACTION_WAIT_CHAR, 100000, 0, 0)->dp_Res1 == DOSTRUE && send(ACTION_READ, 0, (LONG)&key, 1)->dp_Res1 == 0);
+    to = &con[1]; send(ACTION_WAIT_CHAR, 100000, 0, 0); AnswerWaits();
+    check("the one that tells the Pi is looked after as well, with no run going", answered && answered->dp_Res1 == DOSFALSE);
+    to = NULL; DoAction(ID_STATUS);
+    check("another run can start beside it, on a console of its own", runState == 1 && cur != first && cur != &con[1] && cur->key == 0);
+    out("hello\r\n"); check("...and is shown", !strcmp(L(nLog - 1), "hello") && !piDeaf);
+    out(RC_SENTINEL "0\r\n"); check("its last line has come, but it does not go", !RunOver());
+    before = started; seconds += 10; RunTick();
+    check("that frees the buttons too, as a run that worked", runState == 0 && strstr(statusText, "done") != NULL && started == before);
+    /* a Shell that never closes what it opened */
+    first->busy = FALSE; DoAction(ID_STATUS); out(RC_SENTINEL "0\r\n"); cur->busy = FALSE;
+    check("a handle never closed does not keep a run going", cur == first && cur->open == 2 && RunOver());
+    FinishRun(); for (i = 0; i < CONS; i++) con[i].busy = TRUE;
+    DoAction(ID_STATUS); check("no more than five at a time: the next is refused, with the reason", runState == 0 && nLog > 4 && (strstr(L(nLog - 2), "Could not start") || strstr(L(nLog - 3), "Could not start") || strstr(L(nLog - 4), "Could not start")));
+  } else if (!strcmp(scenario, "folder")) {
+    /* the preferences given by the test: old ones, or none */
+    check("the folder on the Pi", BuildInfo(cmd, sizeof cmd, "--status", why, sizeof why));
+    printf("%s|%s|%s\n", T(strPiHome), T(strPiScripts), cmd);
+    put(strPiHome, "pi"); put(strPiScripts, "whdsync");
+    check("a Pi folder that is not a full path is refused, with an example", !BuildInfo(cmd, sizeof cmd, "--status", why, sizeof why) && strstr(why, "full path") && strstr(why, "/home/pi"));
+    put(strPiHome, "/media/usb/amiga");
+    check("another Pi folder is used as it is given", BuildInfo(cmd, sizeof cmd, "--status", why, sizeof why) && !strcmp(cmd, "pi python3 /media/usb/amiga/whdsync/a314_run.py start.sh --status"));
+    put(strPiScripts, ""); check("no scripts folder: the Pi folder itself", BuildInfo(cmd, sizeof cmd, "--status", why, sizeof why) && !strcmp(cmd, "pi python3 /media/usb/amiga/a314_run.py start.sh --status"));
+    put(strPiScripts, "/opt/whd"); check("a scripts folder with a full path stands on its own", BuildInfo(cmd, sizeof cmd, "--status", why, sizeof why) && !strcmp(cmd, "pi python3 /opt/whd/a314_run.py start.sh --status"));
+  } else if (!strcmp(scenario, "mount")) {
+    /* PI0:whdsync, L: and DEVS: are files the test made in this folder */
+    const char *own = "Mount PI0: FROM " OWN_LIST;
+    FILE *f;
+    DoAction(ID_START);
+    check("not mounted: Start asks, and starts nothing", started == 0 && runState == 0 && ask("PI0: is not mounted"));
+    check("a drive is known by its name, whatever the case; no colon means here", !NameThere("PI0:x") && NameThere("sys:") && NameThere("ram disk:x") && NameThere("PROGDIR:x") && NameThere("plain"));
+    put(strDrive, "PI0:whdsync"); DoAction(ID_MOUNT); check("a path instead of a name is refused", started == 0 && ask("a drive's"));
+    put(strDrive, "PI0"); DoAction(ID_MOUNT);
+    check("the colon may be left out", !strcmp(T(strDrive), "PI0:"));
+    check("first the Pi is asked, whether it answers", started == 1 && runState == 1 && !strcmp(cur->cmd, "pi cat /etc/opt/a314/a314fs.conf"));
+    out("Unable to connect to picmd service\n"); over();
+    check("the Pi is not up yet: nothing is mounted, and it says so", started == 1 && runState == 0 && said("does not answer yet"));
+    DoAction(ID_MOUNT); seconds += 40; RunTick();
+    check("...the same when nothing comes at all", runState == 0 && started == 2 && said("does not answer yet"));
+    con[0].busy = FALSE;
+    DoAction(ID_MOUNT); out("{\r\n \"devices\": {\r\n  \"PI0\": {\r\n   \"volume\": \"PiDisk\",\r\n   \"path\": \"/home/mick\"\r\n"); over();
+    check("no entry on this Amiga: it uses one of its own", runState == 1 && !strcmp(cur->cmd, own));
+    f = fopen(OWN_LIST, "r"); why[0] = 0; if (f) { why[fread(why, 1, sizeof why - 1, f)] = 0; fclose(f); }
+    check("...the A314 software's, with this name", !strncmp(why, "PI0:  ", 6) && strstr(why, "l:a314fs") && strstr(why, "0x33313400") && strstr(why, "a314.device"));
+    drive("PI0"); over();
+    check("mounted: then it is looked at, without the Shell", runState == 1 && cur->cmd[0] == LOOK && !strcmp(cur->cmd + 1, "PI0:") && cur->in == 0);
+    check("...and the list it wrote is gone", fopen(OWN_LIST, "r") == NULL);
+    cur->found = TRUE; over();
+    check("mounted, and answers", runState == 0 && strstr(statusText, "mounted, and answers") != NULL);
+    check("the drive's folder on the Pi is compared with the Pi folder", !strcmp(mountPath, "/home/mick") && ask("/home/mick") && !strcmp(T(strPiHome), "/home/pi"));
+    check("the whdsync folder is found on it, and its settings are read", !strcmp(T(strBase), "PI0:whdsync") && confFound && !strcmp(fConf, "PI0:whdsync/retroplay.conf") && V(S("JOBS")->obj) == 3);
+    SetV(S("JOBS")->obj, 5); check("...and saved there", SaveConf() && !AnySettingChanged());
+    started = 0; DoAction(ID_STATUS); check("now the buttons work without asking", started == 1 && runState == 1); over();
+    StartMount(ID_STATUS); out("x\r\n"); over(); cur->found = TRUE; over();
+    check("a button that had to wait for the drive goes on by itself", runState == 1 && strstr(cur->cmd, "start.sh --status") != NULL); over();
+    StartMount(0); out("x\r\n"); over(); over();
+    check("a drive that is there but dead is told apart", runState == 0 && said("gives up"));
+  } else if (!strcmp(scenario, "copy")) {
+    /* started from a copy of the whdsync folder on the Amiga's own disk */
+    DoAction(ID_START); check("scripts beside the program are not the Pi's drive: Start asks all the same", started == 0 && ask("PI0: is not mounted"));
+    askUnseen = 2; DoAction(ID_STATUS); check("\"Go on without\" goes on", started == 1); over();
+    askText = NULL; DoAction(ID_STATUS); check("...and is not asked again for the small jobs", started == 2 && !askText); over();
+    askUnseen = 0; DoAction(ID_START); check("...but Start asks every time", started == 2 && ask("PI0: is not mounted"));
+    askUnseen = 1; DoAction(ID_START); check("mounting is the way on", started == 3 && strstr(cur->cmd, " cat ") != NULL);
+    out("x\r\n"); over(); drive("PI0"); over(); cur->found = TRUE; over();
+    check("the Pi's own folder is offered, and its settings shown", !strcmp(T(strBase), "PI0:whdsync") && V(S("JOBS")->obj) == 3);
+    check("then the run starts by itself", runState == 1 && strstr(cur->cmd, "a314_run.py ") != NULL && strstr(cur->cmd, ".sh") != NULL);
+    for (i = 0; i < 5; i++) S("VARIANTS")->box[i]->val = i == 2;
+    SetV(cyCopyVariant, 0); SetV(cyVariant, 0);
+    check("only RTG in the settings: that is what is copied, not what this Amiga usually takes", !strcmp(CopySuffixFor(FALSE), "rtg") && !strcmp(CopySuffixFor(TRUE), "rtg"));
+    S("VARIANTS")->box[4]->val = 1;
+    check("...with more of them, the one this Amiga uses; and one chosen for the run comes first", !strcmp(CopySuffixFor(FALSE), "aga") && (SetV(cyVariant, 5), !strcmp(CopySuffixFor(FALSE), "ecs_laced")));
+  } else if (!strcmp(scenario, "progress")) {
+    /* the scripts' lines, exactly as they come, and what is made of them */
+    DoAction(ID_START); seconds = 12;
+#define SEES(text, says, pct) (out(text), RunTick(), !strcmp(statusText, says) && barPct == (pct))
+    check("it starts", runState == 1 && barPct == BAR_BUSY);
+    check("a stage", SEES("\r\n[1/5] Preflight - settings, tools and the output drive (23:12:24)\r\n", "0:12  Getting ready", BAR_BUSY));
+    check("...also behind a date", SEES("2026-12-22 23:12:24   Archives: checking the Retroplay server for new ones\r\n", "0:12  Looking for new games", BAR_BUSY));
+    check("connecting", SEES("\rChecking for updates in: WHDLoad/Games     | connecting                        ", "0:12  Connecting to the server", BAR_BUSY));
+    check("half a line changes nothing", SEES("\rChecking for updates in: WHDLo", "0:12  Connecting to the server", BAR_BUSY));
+    check("reading", SEES("\rChecking for updates in: WHDLoad/Games     | reading A                         ", "0:12  Looking in WHDLoad/Games", 0));
+    check("downloading", SEES("\rChecking for updates in: WHDLoad/Games     | 3 downloaded, downloading         ", "0:12  Getting WHDLoad/Games: 3 so far", 0));
+    check("a slow server", SEES("\rChecking for updates in: WHDLoad/Games     | 3 downloaded, waiting 20s         ", "0:12  Waiting for the server", BAR_BUSY));
+    out("\rChecking for updates in: WHDLoad/Games     | 12 new files                      \r\n"); check("...and its result in the log", !strcmp(L(nLog - 1), "  WHDLoad/Games: 12 new"));
+    check("the next folder: the bar says how many have been looked through", SEES("\rChecking for updates in: WHDLoad/Demos     | reading A                         ", "0:12  Looking in WHDLoad/Demos", 20));
+    check("reading the artwork packs", SEES("\r\nReading artwork (8 sources to index; this is the slow part on a Pi)\r\n", "0:12  Reading the artwork", BAR_BUSY));
+    check("...one of them done", SEES("  [2/8] RTG: 2310 artwork folders\r\n", "0:12  Reading the artwork: pack 2 of 8", 25));
+    check("a progress bar", SEES("\rExtracting  37% [##############                          ] 120/900", "0:12  Unpacking the games: folder 120 of 900", 37));
+    check("...half of one changes nothing", SEES("\rExtracting  38% [######", "0:12  Unpacking the games: folder 120 of 900", 37));
+    out("\rExtracting 100% [########################################] 900/900\r\n"); check("...finished: short in the log", !strcmp(L(nLog - 1), "  Unpacking the games: 900 folders done"));
+    check("another", SEES("\rAmiga-safe names   0% [      ] 0/12", "0:12  Making the names fit the Amiga: 0 of 12", 0));
+    check("one this window has no words for keeps its own", SEES("\rPolishing  50% [###   ] 1/2", "0:12  Polishing: 1 of 2", 50));
+    i = nLog; check("curl's", SEES("\r##################                     45.2%", "0:12  Downloading", 45));
+    check("wget's", SEES("\rIGameAGA.lha        72%[=============>      ]   1.20M  --.-KB/s", "0:12  Downloading", 72));
+    out("\r\n"); check("...they are not in the log", nLog == i);
+    check("a percentage in a sentence is no bar", (out("The drive is 45% full\r\n"), donePct == 72 && !strcmp(L(nLog - 1), "The drive is 45% full")));
+    check("a message is shown in the log, not in the status line", SEES("WARNING: something odd\r\n", "0:12  Downloading", 72) && !strcmp(L(nLog - 1), "WARNING: something odd"));
+    DoAction(ID_STOP); RunTick(); check("Stop", !strncmp(statusText, "Stopping", 8) && barPct == BAR_BUSY);
+    over(); check("over: no bar", runState == 0 && barPct == BAR_NONE);
+    /* which folders are copied */
+    check("everything is, to begin with", !LeftOut("WHDLoad/Languages") && !LeftOut("WHDLoad/AGA") && !LeftOut("WHDLoad/Games"));
+    chkDir[0]->val = 0; chkDir[1]->val = 0; chkDir[2]->val = 0;
+    check("not ticked: left out, with its icon", LeftOut("WHDLoad/Languages") && LeftOut("whdload/languages.info") && LeftOut("WHDLoad/AGA") && LeftOut("WHDLoad/CD32"));
+    check("...the others are not", !LeftOut("WHDLoad") && !LeftOut("WHDLoad/Games") && !LeftOut("WHDLoad/Games.info") && !LeftOut("HD_Loaders/AGA") && !LeftOut("WHDLoad/NTSC"));
+    check("...nor a game of that name", !LeftOut("WHDLoad/Games/A/AGA") && !LeftOut("WHDLoad/Games/AGA"));
+    chkDir[0]->val = 1; check("AGA among the languages goes the same way", LeftOut("WHDLoad/Languages/German/AGA") && !LeftOut("WHDLoad/Languages/German") && !LeftOut("WHDLoad/Languages/German/Games") && !LeftOut("WHDLoad/Languages/German/Games/A"));
+    chkDir[8]->val = 0; check("the choice is remembered", SavePrefs() && (prefCopySkip[0] = 0, LoadPrefs(), !strcmp(prefCopySkip, "AGA,CD32,Magazines")) && Skipped("AGA") && Skipped("Magazines") && !Skipped("Games"));
+  } else if (!strcmp(scenario, "own")) {
+    /* PI0:whdsync/my art and Work:art are drawers the test made in this folder */
+    char big[PATH_SIZE];
+    check("your own artwork: on the Task page and the Artwork page, last unless chosen otherwise", strOther && OnPage(strOther) == (page == P_TASK || page == P_ART)
+      && (strOther->pages & PB(P_TASK)) && (strOther->pages & PB(P_ART)) && (strOther->flags & WF_DRAWER) && V(S("ARTWORK_OTHER_USE")->obj) == 1);
+    check("a drawer picked on the Pi's drive becomes the Pi's name for it", AmigaToPi("PI0:whdsync/my art", big, sizeof big) && !strcmp(big, "/home/pi/whdsync/my art"));
+    check("...the drive itself too", AmigaToPi("PI0:", big, sizeof big) && !strcmp(big, "/home/pi"));
+    strcpy(mountPath, "/srv/amiga"); check("...with the folder the Pi said the drive is", AmigaToPi("PI0:whdsync/my art", big, sizeof big) && !strcmp(big, "/srv/amiga/whdsync/my art"));
+    strcpy(mountPath, "/"); check("...even if that is /", AmigaToPi("PI0:whdsync/my art", big, sizeof big) && !strcmp(big, "/whdsync/my art"));
+    PiToAmiga("/whdsync/my art", big, sizeof big); check("...and back from it", !strcmp(big, "PI0:whdsync/my art")); mountPath[0] = 0;
+    check("a drawer on the Amiga is refused: the Pi can't see it", !AmigaToPi("Work:art", big, sizeof big));
+    check("...and so is one that is not there", !AmigaToPi("PI0:nothing", big, sizeof big));
+    PiToAmiga("/home/pi/whdsync/my art", big, sizeof big); check("the file selector opens where the folder is", !strcmp(big, "PI0:whdsync/my art"));
+    PiToAmiga("/mnt/usb/art", big, sizeof big); check("...or at the drive, when this Amiga can't see that", !strcmp(big, "PI0:"));
+    PiToAmiga("", big, sizeof big); check("...as when there is none yet", !strcmp(big, "PI0:"));
+    put(strOther, "Work:art"); check("typed with an Amiga drive: not saved, and it says why", !SaveConf() && ask("on the Pi's drive"));
+    put(strOther, "PI0:whdsync/my art"); SetV(S("ARTWORK_OTHER_USE")->obj, 0);
+    check("typed with the Pi's drive: saved as the Pi knows it", SaveConf() && !strcmp(T(strOther), "/home/pi/whdsync/my art") && !AnySettingChanged());
+  } else if (!strcmp(scenario, "names")) {
+    int n;
+    v36 = TRUE; drive("Work"); drive("My Games");
+    put(strCopyDest, ""); check("no drawer to copy to: nothing to ask", NamesReady(ID_COPY) && started == 0);
+    put(strCopyDest, "Work:Games"); SetV(cyFsSetting, 1); check("FFS chosen: nothing to ask", NamesReady(ID_COPY) && started == 0);
+    SetV(chkCopyAfter, 0); SetV(cyFsSetting, 0); check("a run without a copy: nothing to ask", NamesReady(ID_START) && started == 0);
+    OnChange(cyFsSetting); check("PFS chosen: the drive is asked, by itself", started == 1 && runKind == RUN_NAMES && !strcmp(cur->cmd, "setfnsize Work:"));
+    askText = NULL; out("maximum filename size is now 107\n"); over();
+    check("107 already: it says so, and asks nothing", runState == 0 && !askText && strstr(statusText, "Work: takes long names, up to 106"));
+    OnChange(cyFsSetting); check("...and not again", started == 1);
+    namesDone[0] = 0; SetV(chkCopyAfter, 1); askUnseen = 1; put(strCopyDest, "My Games:"); DoAction(ID_START);
+    check("Start with a copy: asked first, with the name in quotes", runKind == RUN_NAMES && !strcmp(cur->cmd, "setfnsize \"My Games:\""));
+    out("maximum filename size is now 32\n"); over();
+    check("32: it offers to change that, says what it does and what can't be undone", ask("after 31 characters") && ask("setfnsize \"My Games:\" 107") && ask("no way to make it"));
+    check("...and on a yes, does it", runState == 1 && !strcmp(cur->cmd, "setfnsize \"My Games:\" 107"));
+    out("maximum filename size is now 107\n"); over(); check("...then asks once more, to be sure", runState == 1 && !strcmp(cur->cmd, "setfnsize \"My Games:\""));
+    out("maximum filename size is now 107\n"); over(); check("...and then Start goes on by itself", runState == 1 && runKind == RUN_TASK && said("now takes long names"));
+    copyAfterRun = FALSE; over(); put(strCopyDest, "Work:"); n = started; namesDone[0] = 0;
+    askUnseen = 2; put(strBuild, "PI0:nothing"); DoAction(ID_COPY); out("maximum filename size is now 32\n"); n = started; askText = NULL; over();
+    check("\"Go on without\": nothing is set, and the copy goes on", started == n && !strcmp(namesDone, "Work:") && runState == 0 && strcmp(statusText, "Cancelled. Nothing was changed."));
+    namesDone[0] = 0; askUnseen = 0; DoAction(ID_COPY); out("maximum filename size is now 32\n"); n = started; over();
+    check("Cancel: nothing is set, nothing is copied", started == n && runState == 0 && strstr(statusText, "Cancelled") && !namesDone[0]);
+    askUnseen = 1; CheckNames(); check("the button on the Tools page asks at any time", runState == 1 && runKind == RUN_NAMES); out("Command not supported by this device\n"); n = started; over();
+    check("not a PFS3 drive: explained, nothing is set", started == n && runState == 0 && ask("not a PFS3 drive"));
+    CheckNames(); out("setfnsize: Unknown command\n"); over();
+    check("no setfnsize on this Amiga: a warning, where to get it, and to take only that", runState == 0 && ask("could corrupt the drive") && ask("www.aminet.net") && ask("https://aminet.net/disk/misc/PFS3_53.lha") && ask("Copy ONLY setfnsize"));
+    askUnseen = 0; namesDone[0] = 0; DoAction(ID_COPY); out("setfnsize: Unbekannter Befehl\n"); n = started; over();
+    check("...also when the Workbench is not in English; Cancel: no copy", runState == 0 && started == n && ask("There is no setfnsize") && strstr(statusText, "not checked"));
+    askText = NULL; DoAction(ID_COPY); out("setfnsize: Unknown command\n"); over(); check("...and it warns again the next time", ask("There is no setfnsize"));
+    askUnseen = 1; DoAction(ID_COPY); out("setfnsize: Unknown command\n"); over(); check("...\"Go on anyway\": settled, the copy goes on", !strcmp(namesDone, "Work:"));
+    askText = NULL; DoAction(ID_COPY); check("...and that is not asked again", !ask("setfnsize"));
+    CheckNames(); out("maximum filename size is now 32\n"); over(); out("Filenamesize must be larger than current size\n"); over(); out("maximum filename size is now 32\n"); over();
+    check("the change did not take: said, and no endless loop", runState == 0 && ask("still does not take"));
+    CheckNames(); seconds += 12; RunTick(); check("no answer in 10 seconds: let go of, and it says so", runState == 0 && ask("did not answer") && strstr(statusText, "not known")); con[0].busy = FALSE;
+    namesDone[0] = 0; DoAction(ID_COPY); StopRun(); n = started; over(); check("Stop: the copy does not start either", runState == 0 && started == n && !strcmp(statusText, "Stopped."));
+    v36 = FALSE; check("on 1.3, where there is no setfnsize, nothing is asked", NamesReady(ID_COPY) && started == n);
+  } else if (!strcmp(scenario, "entries")) {
+    /* the ways to mount, in order */
+    info.di_DevInfo = 0; drive("SYS"); drive("DEVS"); drive("L"); drive("RAM");
+    while (TryMount("PI1:")) { printf("%s\n", cur->cmd); cur->busy = FALSE; runState = 0; cur = NULL; }
+    return 0;
+  } else if (!strcmp(scenario, "text")) {
+    /* 26 characters of label, 36 of control, 62 of page: on every screen */
+    struct Setting *s; int j, l; const char *p;
+    for (i = 0; i < nwid; i++) {
+      struct Widget *w = &wid[i];
+      if (w->type == W_CHOICE || w->type == W_NUM || w->type == W_STR || (w->type == W_CHECK && !(w->flags & (WF_GROUP | WF_WIDE)))) fits("label", w->label, 25, &bad);
+      if (w->type == W_CHECK && (w->flags & WF_WIDE)) fits("option", w->label, 27, &bad);
+      if (w->type == W_CHECK && (w->flags & WF_GROUP)) fits("tick box", w->label, w->cols == 2 ? 13 : 8, &bad);
+      if (w->type == W_CHOICE) for (j = 0; w->items[j]; j++) fits("choice", w->items[j], 31, &bad);
+      if (w->type == W_BUTTON && !(w->pages & PB_BAR)) fits("button", w->label, 26, &bad);
+      if (w->type != W_NOTE && w->type != W_VIEW && !w->help) { printf("    no tooltip: %s\n", w->label); bad++; }
+      if (w->type == W_NUM) { NumText(w, why, sizeof why); fits("number", why, NUMCH, &bad); w->val = w->max; NumText(w, why, sizeof why); fits("number", why, NUMCH, &bad); }
+      for (p = w->help ? w->help : ""; *p; p += l + (p[l] == '\n')) { l = (int)strcspn(p, "\n"); if (l > 60) { printf("    tooltip line too long: %.70s\n", p); bad++; } }
+    }
+    for (i = 0; helpText[i]; i++) fits("help line", helpText[i][0] == '\1' ? helpText[i] + 1 : helpText[i], 58, &bad);
+    for (s = settings; s->key; s++) if (s->page != PG_NONE && !strstr(s->help, s->key)) { printf("    tooltip doesn't name %s\n", s->key); bad++; }
+    check("there is room for every control, with some to spare", nwid < MAX_WIDGETS - 10);
+    check("every label, choice, button, tooltip and help line fits, and everything has a tooltip", bad == 0);
+    bad = 0;
+    for (i = 0; i < P_COUNT; i++) {
+      int rows = 0, last = 0, col = 0, k;
+      for (k = 0; k < nwid; k++) { struct Widget *w = &wid[k]; if ((w->pages & PB_BAR) || !(w->pages & PB(i))) continue;
+        if (w->cols > 1 && w->type != W_BIG) { if (w->cols != last || col >= w->cols || (w->flags & WF_LEAD)) { rows++; col = 0; last = w->cols; } col++; }
+        else { last = 0; rows += w->rows; } }
+      if (rows > 12) { printf("    page %s: %d rows\n", pageName[i], rows); bad++; }
+    }
+    check("every page fits a 640 x 200 screen (12 rows)", bad == 0);
+  } else { printf("  FAIL no such scenario: %s\n", scenario); fails++; }
+  check("nothing is drawn while there is no window", drew == 0);
+  return fails ? 1 : 0;
+}
