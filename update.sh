@@ -1,5 +1,8 @@
 #!/usr/bin/env bash
-# retroplay-suite: 2026.12.22.2   (every script in the set must carry the same stamp)
+# retroplay-suite: 2026.12.23.1   (every script in the set must carry the same stamp)
+# Started as "sh all.sh"? On a Mac that is bash; on Linux it is a smaller shell
+# that stops with "Syntax error". Either way, carry on in bash. (Plain sh only up to here.)
+case "${BASH_VERSION:-}:${SHELLOPTS:-}" in :*|*posix*) [ -n "${RP_IN_BASH:-}" ] || { RP_IN_BASH=1; export RP_IN_BASH; exec bash "$0" ${1+"$@"}; } ;; esac; unset RP_IN_BASH
 # Remember where the user ran this from, before any cd: retroplay.conf is
 # looked for there first (see lib.sh).
 RP_INVOKED_FROM="${RP_INVOKED_FROM:-$PWD}"; export RP_INVOKED_FROM
@@ -113,31 +116,11 @@ if [ "$CHECK_ONLY" -eq 1 ]; then
     exit 3
 fi
 
-# ----- wget dependency check, with an offer to auto-install if missing -----
+# ----- wget dependency check -----
+[ "${RP_CHILD:-0}" = "1" ] || rp_auto_install wget      # (all.sh has already done this)
 if ! command -v wget >/dev/null 2>&1; then
     echo "wget is not installed (required to download update archives)."
-    # Only offer to install when explicitly asked: a run must not stop at a
-    # sudo prompt (see rp_may_install_tools).
-    rp_may_install_tools || rp_tool_missing_hint wget
-    if [ -t 0 ] && rp_may_install_tools; then
-        if [[ "$OS_TYPE" == "darwin" ]]; then
-            printf 'Install it now via Homebrew (brew install wget)? [y/N] '
-        else
-            printf 'Install it now via apt (sudo apt install wget)? [y/N] '
-        fi
-        read -r reply
-        case "$reply" in
-            [Yy]*)
-                if [[ "$OS_TYPE" == "darwin" ]]; then
-                    _had=0; pkg_already_installed brew wget && _had=1
-                    brew install wget && [ "$_had" -eq 0 ] && record_installed_dep "brew" "wget"
-                else
-                    _had=0; pkg_already_installed apt wget && _had=1
-                    sudo apt-get update && sudo apt-get install -y wget && [ "$_had" -eq 0 ] && record_installed_dep "apt" "wget"
-                fi
-                ;;
-        esac
-    fi
+    rp_missing_hint >&2
 fi
 # A missing tool is a setup problem - NOT "nothing new" (exit 2). Being there
 # is not enough: Wget2 and BusyBox also answer to "wget" and can't do this job.

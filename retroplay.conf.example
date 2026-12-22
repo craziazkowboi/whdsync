@@ -95,6 +95,18 @@ ARTWORK_FETCH="no"
 ARTWORK_FETCH_COMMAND=""
 ARTWORK_FETCH_LIMIT=25
 
+# ---- Artwork of your own ---------------------------------------------------
+# A folder with pictures you made or collected, laid out like the packs
+# (Screens/Games/A/Alpha/iGame.iff) or simply with a folder for each game
+# anywhere in it (Alpha/iGame.iff). Full path, or a name inside this folder.
+# It is separate from the iGame_* folders and never changed by an update.
+#   primary   tried before the packs: your picture wins
+#   fallback  tried after everything else: only for games no pack covers
+#   no        not used
+# A change here, or in the folder, is picked up by the next run.
+# ARTWORK_OTHER_DIR="/home/pi/my_artwork"
+# ARTWORK_OTHER_USE="fallback"
+
 # Be gentle with the machine during unattended runs: auto (the default) adds
 # nice, and ionice on Linux, to the extraction workers when the run is not
 # attached to a terminal - a nightly build then leaves a Pi usable. Set to
@@ -102,7 +114,9 @@ ARTWORK_FETCH_LIMIT=25
 # NICE="auto"
 
 # Amiga filename limits: pfs (107 characters) or ffs (30 characters).
-# For PFS, run  setfnsize <drive:> 107  on the Amiga first.
+# For PFS, run  setfnsize <drive:> 107  on the Amiga first (the window on the
+# Amiga checks this and offers to do it). setfnsize is on Aminet, in
+# disk/misc/PFS3_53.lha: copy only setfnsize to C:, not the other tools.
 FILESYSTEM="pfs"
 
 # Run detox to clean up filenames before sorting (yes/no).
@@ -163,6 +177,15 @@ STATE_BACKUP="no"
 # If STATE_BACKUP="yes": largest backup to make (MB). Backups cover the queue and build
 # markers only; previous artwork versions are never included.
 STATE_BACKUP_MAX_MB=50
+
+# Install missing tools (wget, lha, 7z, unar, unlzx...) before a run needs them:
+#   auto   on a Raspberry Pi or other Debian-like Linux: yes. On a Mac: no.
+#   yes    always
+#   no     never - only say what is missing
+# A run that nobody is watching (at night, or from the window on the Amiga)
+# never waits for a password: where sudo asks for one, it says what to type.
+# Do it by hand at any time with ./setup.sh --tools
+AUTO_INSTALL="auto"
 
 # Say when a newer release exists. This only ever READS a version number
 # from GitHub over HTTPS: it never downloads an archive and never runs

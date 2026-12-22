@@ -1,5 +1,8 @@
 #!/usr/bin/env bash
-# retroplay-suite: 2026.12.22.2   (every script in the set must carry the same stamp)
+# retroplay-suite: 2026.12.23.1   (every script in the set must carry the same stamp)
+# Started as "sh all.sh"? On a Mac that is bash; on Linux it is a smaller shell
+# that stops with "Syntax error". Either way, carry on in bash. (Plain sh only up to here.)
+case "${BASH_VERSION:-}:${SHELLOPTS:-}" in :*|*posix*) [ -n "${RP_IN_BASH:-}" ] || { RP_IN_BASH=1; export RP_IN_BASH; exec bash "$0" ${1+"$@"}; } ;; esac; unset RP_IN_BASH
 # Remember where the user ran this from, before any cd: retroplay.conf is
 # looked for there first (see lib.sh).
 RP_INVOKED_FROM="${RP_INVOKED_FROM:-$PWD}"; export RP_INVOKED_FROM

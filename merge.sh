@@ -1,5 +1,8 @@
 #!/usr/bin/env bash
-# retroplay-suite: 2026.12.22.2   (every script in the set must carry the same stamp)
+# retroplay-suite: 2026.12.23.1   (every script in the set must carry the same stamp)
+# Started as "sh all.sh"? On a Mac that is bash; on Linux it is a smaller shell
+# that stops with "Syntax error". Either way, carry on in bash. (Plain sh only up to here.)
+case "${BASH_VERSION:-}:${SHELLOPTS:-}" in :*|*posix*) [ -n "${RP_IN_BASH:-}" ] || { RP_IN_BASH=1; export RP_IN_BASH; exec bash "$0" ${1+"$@"}; } ;; esac; unset RP_IN_BASH
 # Remember where the user ran this from, before any cd: retroplay.conf is
 # looked for there first (see lib.sh).
 RP_INVOKED_FROM="${RP_INVOKED_FROM:-$PWD}"; export RP_INVOKED_FROM
@@ -92,6 +95,8 @@ REPORT_MISSING=""  # --report-missing FILE: append each game that got no artwork
 REFRESH_ART=0    # --refresh-artwork: kept for compatibility - artwork is always refreshed now
 ART_NEW=0        # artwork files added
 ART_REPLACED=0   # artwork files replaced with the packs' current version
+OTHER_TOO=0      # --other-artwork-too: with --only-missing, also games your own
+                 # folder has a picture for, when that folder comes first
 ONLY_MISSING=0   # --only-missing: skip any target that already has an
                  # iGame.iff-family file AND a .data file - used for a
                  # cheap "fill gaps" pass over an existing collection
@@ -319,6 +324,11 @@ while [ $# -gt 0 ]; do
         ;; 
         --a314) PLATFORM_HINT="a314"; shift ;;
         --only-missing) ONLY_MISSING=1; shift ;;
+        --other-artwork-too) OTHER_TOO=1; shift ;;   # (from all.sh) see "your own folder" below
+        --other-artwork)     rp_require_option_value "$1" "$#" "${2-}"; export RP_OTHER_DIR_OVERRIDE="$2"; rp_finish_other_artwork; shift 2 ;;
+        --other-artwork-use) rp_require_option_value "$1" "$#" "${2-}"
+                     case "$2" in primary|first|fallback|last|no|off|none) ;; *) echo "--other-artwork-use takes primary, fallback or no (got '$2')" >&2; exit 4 ;; esac
+                     export RP_OTHER_USE_OVERRIDE="$2"; rp_finish_other_artwork; shift 2 ;;
         --refresh-artwork|--overwrite-artwork)
             REFRESH_ART=1            # artwork is refreshed anyway; kept so the
             shift ;;                 # option keeps working in scripts and cron
@@ -361,6 +371,8 @@ while [ $# -gt 0 ]; do
             echo "                    (default: Screens,Covers,Titles)"
             echo "  --demo-art ORDER  Merge priority for demos"
             echo "                    (default: Titles,Screens,Covers)"
+            echo "  --other-artwork DIR   Artwork of your own, for this run (ARTWORK_OTHER_DIR)"
+            echo "  --other-artwork-use primary|fallback|no   Try it first, last, or not at all"
             echo "  --only-missing    Skip any target that already has an iGame.iff-family"
             echo "                    file AND a .data file - a cheap pass to fill gaps in"
             echo "                    an existing collection rather than re-checking"
@@ -405,6 +417,14 @@ while [ $# -gt 0 ]; do
     esac
 done
 unset opt_lc
+
+# No artwork set named: the one that goes with the folder, retro_rtg -> RTG.
+# Taking ECS for all of them put ECS pictures into an RTG collection.
+if [ "$CUSTOM" -eq 0 ] && [ -z "$SET_OPT" ]; then
+    _d="${DEST:-$(rp_default_collection "" || true)}"; _d="${_d%/}"; _d="${_d##*/}"
+    case "$_d" in retro_?*) SET_OPT="$(printf '%s' "${_d#retro_}" | tr '[:lower:]' '[:upper:]')" ;; esac
+    unset _d
+fi
 
 if [ "$CUSTOM" -eq 1 ]; then
     show_artwork_menu
@@ -549,6 +569,32 @@ for _fbname in "${IGAME_SET_NAMES[@]}"; do
     [ "$_fbalready" -eq 0 ] && FALLBACK_CHAIN+=("$_fbkey")
 done
 unset _fbname _fbkey _fbalready _fbc
+
+# Your own folder (ARTWORK_OTHER_DIR): before everything else, or after it.
+# It is not looked at a second time under another name, should it be one of
+# the iGame_* folders itself.
+OTHER_KEY="YOUR_FOLDER"; OTHER_FIRST=0
+if [ -n "$RP_OTHER_ART" ]; then
+    if [ -d "$RP_OTHER_ART" ]; then
+        _chain=(); _real="$(cd "$RP_OTHER_ART" && pwd -P)"
+        for _c in "${FALLBACK_CHAIN[@]}"; do
+            _d="${IGAME_SET_DIR[$_c]:-}"
+            [ -n "$_d" ] && [ "$(cd "$_d" 2>/dev/null && pwd -P)" = "$_real" ] && continue
+            _chain+=("$_c")
+        done
+        IGAME_SET_DIR["$OTHER_KEY"]="$RP_OTHER_ART"
+        if [ "$RP_ARTWORK_OTHER_USE" = primary ]; then
+            FALLBACK_CHAIN=("$OTHER_KEY" "${_chain[@]}"); OTHER_FIRST=1
+            rp_info "Your own artwork is tried first: $RP_OTHER_ART"
+        else
+            FALLBACK_CHAIN=("${_chain[@]}" "$OTHER_KEY")
+            rp_info "Your own artwork is tried last: $RP_OTHER_ART"
+        fi
+        unset _chain _real _c _d
+    else
+        rp_warn "the artwork folder of your own was not found: $RP_OTHER_ART (ARTWORK_OTHER_DIR) - going on without it"
+    fi
+fi
 
 debug_log "Artwork fallback chain: ${FALLBACK_CHAIN[*]}"
 
@@ -955,7 +1001,8 @@ try_copy_matched_artwork() {
     # When refreshing, clear the whole iGame.iff family first. Changing
     # ART_ORDER changes which slot each section goes to, so an old iGame.iff
     # from a previous order would otherwise stay and keep being shown.
-    if [ "$REFRESH_ART" -eq 1 ]; then
+    # The same when your own folder comes first: its picture is the one to show.
+    if [ "$REFRESH_ART" -eq 1 ] || { [ "$OTHER_FIRST" -eq 1 ] && [ "$best_src" = "$OTHER_KEY" ]; }; then
         rm -f "$dest_sub"/iGame.iff "$dest_sub"/igame1.iff "$dest_sub"/igame2.iff 2>/dev/null
     fi
 
@@ -1052,6 +1099,28 @@ try_copy_matched_artwork() {
     fi
 }
 
+# Does your own folder, when it comes first, have a picture for this game that
+# is not the one there now? OTHER_HIT says whether it has one at all.
+OTHER_HIT=0
+other_picture_differs() {
+    local s k f d="" have=0
+    OTHER_HIT=0
+    [ "$OTHER_FIRST" -eq 1 ] || return 1
+    for s in Covers Screens Titles Any; do
+        k="$OTHER_KEY|$s|$dest_name"
+        d="${IGAME_INDEX[$k]:-${IGAME_INDEX_LC[${k,,}]:-}}"
+        [ -n "$d" ] || continue
+        for f in "$d"/[iI][gG][aA][mM][eE].[iI][fF][fF]; do
+            [ -f "$f" ] || continue
+            OTHER_HIT=1
+            for k in "$dest_sub"/iGame.iff "$dest_sub"/igame1.iff "$dest_sub"/igame2.iff; do
+                [ -f "$k" ] && cmp -s "$f" "$k" && have=1
+            done
+        done
+    done
+    [ "$OTHER_HIT" -eq 1 ] && [ "$have" -eq 0 ]
+}
+
 for dest_sub in "${merge_targets[@]}"; do
     [ -z "$dest_sub" ] && continue
     dest_name="${dest_sub##*/}"
@@ -1071,6 +1140,11 @@ for dest_sub in "${merge_targets[@]}"; do
         for _omf in "$dest_sub"/*.data; do
             [ -f "$_omf" ] && has_data=1 && break
         done
+        if [ "$OTHER_TOO" -eq 1 ] && [ "$has_iff" -eq 1 ] && other_picture_differs; then
+            has_iff=0                       # done below, from your own folder
+        elif [ "$OTHER_TOO" -eq 1 ] && [ "$has_iff" -eq 1 ] && [ "$OTHER_HIT" -eq 1 ]; then
+            has_data=1                      # its picture is there already
+        fi
         if [ "$has_iff" -eq 1 ] && [ "$has_data" -eq 1 ]; then
             debug_log "Skipping (already has artwork, --only-missing): $dest_name"
             processed=$((processed + 1))

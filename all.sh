@@ -1,5 +1,8 @@
 #!/usr/bin/env bash
-# retroplay-suite: 2026.12.22.2   (every script in the set must carry the same stamp)
+# retroplay-suite: 2026.12.23.1   (every script in the set must carry the same stamp)
+# Started as "sh all.sh"? On a Mac that is bash; on Linux it is a smaller shell
+# that stops with "Syntax error". Either way, carry on in bash. (Plain sh only up to here.)
+case "${BASH_VERSION:-}:${SHELLOPTS:-}" in :*|*posix*) [ -n "${RP_IN_BASH:-}" ] || { RP_IN_BASH=1; export RP_IN_BASH; exec bash "$0" ${1+"$@"}; } ;; esac; unset RP_IN_BASH
 # Remember where the user ran this from, before any cd: retroplay.conf is
 # looked for there first (see lib.sh).
 RP_INVOKED_FROM="${RP_INVOKED_FROM:-$PWD}"; export RP_INVOKED_FROM
@@ -122,7 +125,9 @@ run_with_log() {
     RP_RUN_LOGGED=1; export RP_RUN_LOGGED
     rm -f -- "$ts" "$stat"
     if [ "$flavour" = linux ]; then
-        script -q -c "$cmd" "$ts"
+        # script(1) hands $cmd to the login shell, which may be fish, csh or
+        # dash; it is written for bash.
+        SHELL="$BASH" script -q -c "$cmd" "$ts"
     else
         script -q "$ts" "$BASH" -c "$cmd"
     fi
@@ -203,6 +208,8 @@ What to do:
                         to logs/all_cron.log (the latest run only)
 
 Overrides for retroplay.conf settings:
+  --other-artwork DIR   Artwork of your own, for this run (ARTWORK_OTHER_DIR)
+  --other-artwork-use primary|fallback|no   Try it first, last, or not at all
   --art ORDER  --demo-art ORDER  --ffs | --pfs  --no-detox | --detox
   --amiga-names | --no-amiga-names
   --jobs N              How many things to do at once (overrides JOBS)
@@ -256,6 +263,10 @@ while [ $# -gt 0 ]; do
             # lock, same drive check, same report as a normal run.
             PREVIEW_ONLY=1; shift ;;
         --refresh-artwork) REFRESH_ART=1; shift ;;
+        --other-artwork)     rp_require_option_value "$1" "$#" "${2-}"; export RP_OTHER_DIR_OVERRIDE="$2"; rp_finish_other_artwork; shift 2 ;;
+        --other-artwork-use) rp_require_option_value "$1" "$#" "${2-}"
+                     case "$2" in primary|first|fallback|last|no|off|none) ;; *) echo "--other-artwork-use takes primary, fallback or no (got '$2')" >&2; exit 4 ;; esac
+                     export RP_OTHER_USE_OVERRIDE="$2"; rp_finish_other_artwork; shift 2 ;;
         --jobs)      rp_require_option_value "$1" "$#" "${2-}"; RP_JOBS_OVERRIDE="$2"; export RP_JOBS_OVERRIDE; shift 2 ;;
         --dry-run|--plan) DRY_RUN=1; shift ;;      # --plan: the name start.sh and the README use
         --cron)      CRON=1; shift ;;
@@ -325,35 +336,6 @@ OS_TYPE="$(uname -s | tr '[:upper:]' '[:lower:]')"
 RUN_ID="$(date '+%Y%m%d-%H%M%S')-$$"
 RP_RUN_ID="$RUN_ID"
 
-# Installing packages mid-run would stop a build (or a cron job) at a sudo
-# prompt, so it only happens when explicitly asked for.
-if ! rp_flock_bin >/dev/null 2>&1 && [ -t 0 ] && rp_may_install_tools; then
-    echo "'flock' was not found - it's needed to guarantee only one run"
-    echo "happens at a time (e.g. so cron can't overlap a still-running pass)."
-    if [ "$OS_TYPE" = "darwin" ]; then
-        printf 'Install it now via Homebrew (brew install util-linux)? [y/N] '
-    else
-        printf 'Install it now via apt (sudo apt install util-linux)? [y/N] '
-    fi
-    read -r _flock_reply
-    case "$_flock_reply" in
-        [Yy]*)
-            if [ "$OS_TYPE" = "darwin" ]; then
-                _had=0; pkg_already_installed brew util-linux && _had=1
-                if brew install util-linux && [ "$_had" -eq 0 ]; then
-                    record_installed_dep "brew" "util-linux"
-                fi
-            else
-                _had=0; pkg_already_installed apt util-linux && _had=1
-                if sudo apt-get update && sudo apt-get install -y util-linux && [ "$_had" -eq 0 ]; then
-                    record_installed_dep "apt" "util-linux"
-                fi
-            fi
-            ;;
-    esac
-    unset _flock_reply
-fi
-
 rp_lock_take "all.sh $ORIG_ARGS" || rp_lock_refuse "all.sh"
 # This run is the one that counts now: start the nightly log again from empty.
 # The log was opened with >>, so everything printed from here on lands at the
@@ -372,6 +354,8 @@ if [ "$RP_LOCK_HELD" = "2" ]; then
         rp_info "  For the most reliable locking: sudo apt install util-linux"
     fi
 fi
+# Under the lock, so that two runs never install at once.
+rp_auto_install wget lha 7z unar
 
 fi
 
@@ -639,8 +623,13 @@ trap 'fail_with "$RP_EXIT_INTERRUPTED" "interrupted"' INT TERM
 TOTAL_STEPS=5
 if ! rp_quiet; then
 echo
-echo "${RP_C_HEAD}Amiga Retroplay${RP_C_OFF} - $([ "$DRY_RUN" -eq 1 ] && echo "plan only, nothing will be changed" || echo "building: $(printf '%s ' "${V_KEY[@]}")")"
-echo "${RP_C_DIM}Collection: $RP_BUILD_ROOT   Archives: $RP_DOWNLOAD_ROOT   Artwork: $RP_ARTWORK_ROOT${RP_C_OFF}"
+# One thing to a line: the window on the Amiga is only 60 characters wide.
+_names="$(printf '%s, ' "${V_KEY[@]}")"
+echo "${RP_C_HEAD}Amiga Retroplay${RP_C_OFF}"
+[ "$DRY_RUN" -eq 0 ] || echo "  Plan only: nothing will be changed"
+printf '  %-12s%s\n' "Build:" "${_names%, }" "Archives:" "$RP_DOWNLOAD_ROOT" \
+    "Collection:" "$RP_BUILD_ROOT" "Artwork:" "$RP_ARTWORK_ROOT"
+unset _names
 fi
 if [ "$DRY_RUN" -eq 0 ]; then
     stage_start
@@ -651,7 +640,7 @@ if [ "$DRY_RUN" -eq 0 ]; then
     rp_check_for_update
     rp_info '      checking the tools this run needs...'
     rp_require_tools lha 7z unar || fail "some tools this run needs are not on PATH - nothing was downloaded or changed"
-    command -v unlzx >/dev/null 2>&1 || rp_warn "unlzx is not installed - .lzx archives will be tried with unar instead (./setup.sh installs it)"
+    command -v unlzx >/dev/null 2>&1 || rp_warn "unlzx is not installed - .lzx archives will be tried with unar instead (./setup.sh --tools installs it)"
     rp_require_bash4 || fail_with "$RP_EXIT_CONFIG" "cannot add artwork without bash 4 - nothing was downloaded or changed"
     rp_info '      checking the output folder is there...'
     rp_check_output_root || fail_with "$RP_EXIT_CONFIG" "the output folder did not pass its check (details above) - nothing was changed"
@@ -751,6 +740,25 @@ stage_end artwork_seconds
 # ============================================================================
 # 1. Check for updates
 # ============================================================================
+# A collection that an earlier version built under the name "retro". Not for
+# one that leaves out some releases (ECS): that folder has them all.
+PLAIN_ADOPTED=""
+if [ "${#V_TOK[@]}" -eq 1 ] && [ -z "$DEST_OVERRIDE" ] && [ "${V_TOK[0]}" != default ] && [ "$PREVIEW_ONLY" -eq 0 ]; then
+    _plan=""; [ "$DRY_RUN" -eq 0 ] || _plan=plan
+    if [ -n "${V_EXCL[0]}" ] && [ -d "$RP_BUILD_ROOT/retro" ] && [ -f "$RP_STATE_DIR/complete/retro" ]; then
+        rp_warn "build/retro was made by an earlier version and has every release in it, also those ${V_KEY[0]} leaves out (${V_EXCL[0]}). ${V_KEY[0]} is a collection of its own; build/retro can be deleted."
+    elif PLAIN_ADOPTED="$(rp_adopt_plain "${V_KEY[0]}" "${V_DEST[0]}" $_plan)"; then
+        rp_info "  $PLAIN_ADOPTED. It got the ECS artwork, so this run gives every game the right artwork."
+        REFRESH_ART=1
+        report "$PLAIN_ADOPTED; artwork refreshed for every game"
+    else
+        PLAIN_ADOPTED=""
+        # ...or the run that did so was cut off before the artwork was done
+        if [ -d "${V_DEST[0]}" ] && [ -f "$RP_STATE_DIR/wrong_artwork/${V_KEY[0]}" ]; then PLAIN_ADOPTED="${V_KEY[0]}: the artwork was not finished last time"; REFRESH_ART=1; fi
+    fi
+    unset _plan
+fi
+
 # Folders from older versions of these scripts get markers first, so that
 # anything downloaded now is queued for them.
 if [ "$DRY_RUN" -eq 0 ]; then
@@ -791,11 +799,20 @@ fi
 # ============================================================================
 # 2. Decide what each variant needs
 # ============================================================================
+# Your own artwork folder: what is in it now, against what each collection was
+# last given. One that is set but not there (a drive not plugged in) says nothing.
+V_OTHER=(); unset RP_OTHER_SIG
+if [ -z "$RP_OTHER_ART" ] || [ -d "$RP_OTHER_ART" ]; then RP_OTHER_SIG="$(rp_other_artwork_sig)"; fi
+for i in "${!V_TOK[@]}"; do
+    V_OTHER[$i]=""; [ -z "${RP_OTHER_SIG+x}" ] || V_OTHER[$i]="$(rp_other_artwork_change "${V_KEY[$i]}")"
+done
 for i in "${!V_TOK[@]}"; do
     state="$(rp_build_state "${V_KEY[$i]}" "${V_DEST[$i]}")"
     q="$(rp_queue_count "${V_KEY[$i]}")"
     if [ "$CLEAN" -eq 1 ]; then
         V_ACT[$i]=full; V_WHY[$i]="rebuild requested"
+    elif [ "$state" = fresh ] && [ -n "$PLAIN_ADOPTED" ] && [ "$DRY_RUN" -eq 1 ]; then        # (only in a plan)
+        V_ACT[$i]=gapfill; V_WHY[$i]="rename build/retro, then refresh the artwork for every game"
     elif [ "$state" = fresh ]; then
         V_ACT[$i]=full; V_WHY[$i]="not built yet"
     elif [ "$state" = incomplete ]; then
@@ -809,6 +826,12 @@ for i in "${!V_TOK[@]}"; do
         V_ACT[$i]=update; V_WHY[$i]="$q new archive(s) queued"
     elif [ "$REFRESH_ART" -eq 1 ]; then
         V_ACT[$i]=gapfill; V_WHY[$i]="up to date - refreshing the artwork for every game"
+    elif [ -n "${V_OTHER[$i]}" ]; then
+        V_ACT[$i]=gapfill
+        case "${V_OTHER[$i]}" in
+            refresh) V_WHY[$i]="up to date - your own artwork folder is no longer used first: artwork for every game again" ;;
+            *)       V_WHY[$i]="up to date - your own artwork folder is new or has changed" ;;
+        esac
     elif [ "$FORCE" -eq 1 ]; then
         V_ACT[$i]=gapfill; V_WHY[$i]="up to date - artwork gap-fill only"
     elif rp_gapfill_due "${V_KEY[$i]}"; then
@@ -1615,8 +1638,9 @@ for g in ${G_SIG[@]+"${!G_SIG[@]}"}; do
         # Fill in artwork for anything in the collection still missing it.
         # (only when an artwork pack changed, or every GAPFILL_DAYS days)
         gapnote=""
-        if [ "$PREVIEW_ONLY" -eq 0 ] && { [ "$REFRESH_ART" -eq 1 ] || rp_gapfill_due "$key"; }; then
-            gapmode="--only-missing"
+        if [ "$PREVIEW_ONLY" -eq 0 ] && { [ "$REFRESH_ART" -eq 1 ] || [ -n "${V_OTHER[$i]}" ] || rp_gapfill_due "$key"; }; then
+            gapmode="--only-missing --other-artwork-too"
+            [ "${V_OTHER[$i]}" != refresh ] || gapmode="--refresh-artwork"
             [ "$REFRESH_ART" -eq 1 ] && gapmode=""      # every game, not just the gaps
             echo "  refreshing artwork for $key..."
             # shellcheck disable=SC2086
@@ -1662,9 +1686,12 @@ for i in "${!V_TOK[@]}"; do
     if [ "$REFRESH_ART" -eq 1 ]; then
         echo "  refreshing artwork for ${V_KEY[$i]} (every game)..."
         gapmode=""
+    elif [ "${V_OTHER[$i]}" = refresh ]; then
+        echo "  giving every game in ${V_KEY[$i]} its artwork again..."
+        gapmode="--refresh-artwork"
     else
         echo "  filling in missing artwork for ${V_KEY[$i]}..."
-        gapmode="--only-missing"
+        gapmode="--only-missing --other-artwork-too"
     fi
     miss="$REPORT_TMP.missing"; : > "$miss"
     # shellcheck disable=SC2086
@@ -1676,6 +1703,15 @@ for i in "${!V_TOK[@]}"; do
     variant_row "${V_KEY[$i]}" "${vstart:-$SECONDS}" "artwork refreshed"
     report "${V_KEY[$i]}: up to date - artwork gap-fill done; $(save_missing_list "$i" "$miss") game(s) still without artwork"
 done
+
+# ...and the folders of new games that came along with a renamed collection
+if [ -n "$PLAIN_ADOPTED" ] && [ "$DRY_RUN" -eq 0 ] && [ "$PREVIEW_ONLY" -eq 0 ]; then
+    for b in "${V_NEW[0]}"/*; do
+        [ -d "$b/WHDLoad" ] || continue
+        merge_variant 0 "$b" || rp_warn "the artwork in ${b#"$RP_OUTPUT_ROOT"/} could not be refreshed"
+        collect_stage_logs "${b##*/}" || true
+    done
+fi
 
 # ----- Saved backups -----
 # State backups and previous artwork versions build up over time. The run

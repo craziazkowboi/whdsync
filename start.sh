@@ -1,5 +1,8 @@
 #!/usr/bin/env bash
-# retroplay-suite: 2026.12.22.2   (every script in the set must carry the same stamp)
+# retroplay-suite: 2026.12.23.1   (every script in the set must carry the same stamp)
+# Started as "sh all.sh"? On a Mac that is bash; on Linux it is a smaller shell
+# that stops with "Syntax error". Either way, carry on in bash. (Plain sh only up to here.)
+case "${BASH_VERSION:-}:${SHELLOPTS:-}" in :*|*posix*) [ -n "${RP_IN_BASH:-}" ] || { RP_IN_BASH=1; export RP_IN_BASH; exec bash "$0" ${1+"$@"}; } ;; esac; unset RP_IN_BASH
 # Remember where the user ran this from, before any cd: retroplay.conf is
 # looked for there first (see lib.sh).
 RP_INVOKED_FROM="${RP_INVOKED_FROM:-$PWD}"; export RP_INVOKED_FROM
@@ -43,8 +46,16 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # --help is answered before any tool or locale checks (see below).
 SHOW_HELP_ONLY=0
 INSTALL_MISSING_TOOLS=0
-for _a in "$@"; do [ "$_a" = "--install-missing-tools" ] && { INSTALL_MISSING_TOOLS=1; RP_ALLOW_TOOL_INSTALL=1; export RP_ALLOW_TOOL_INSTALL; }; done
-unset _a
+_only=1        # --install-missing-tools on its own installs, and that is all
+for _a in "$@"; do
+    case "$_a" in
+        --install-missing-tools) INSTALL_MISSING_TOOLS=1; RP_ALLOW_TOOL_INSTALL=1; export RP_ALLOW_TOOL_INSTALL ;;
+        --color=*|--colour=*|--quiet|--verbose) ;;
+        *) _only=0 ;;
+    esac
+done
+if [ "$INSTALL_MISSING_TOOLS" -eq 1 ] && [ "$_only" -eq 1 ]; then exec "$SCRIPT_DIR/setup.sh" --tools; fi
+unset _a _only
 
 # --help anywhere on the line means help, not "run this, then show help":
 # "./start.sh --sync --help" must never start a sync. The word after --help
@@ -72,11 +83,14 @@ show_usage_and_exit() {
   echo
   echo "Everyday"
   echo "  (no options)          Menu."
-  echo "  --sync                Update and build.  (--auto is the old name.)"
+  echo "  --sync                Update and build the collections in retroplay.conf"
+  echo "                        (VARIANTS), or the one you name.  (--auto is the old name.)"
   echo "  --plan                Show what a sync would do (and which names the"
   echo "                        clean-up would change); changes nothing."
   echo "  --status              Last run, each collection, the drive, the schedule."
-  echo "  --doctor              Check the setup and explain how to fix problems."
+  echo "  --doctor              Check the setup, and that the download server can be"
+  echo "                        reached, and explain how to fix problems. Add --offline"
+  echo "                        to leave the server alone."
   echo "  --setup               First-time setup."
   echo "  --schedule [options]  Set up or change the nightly run."
   echo
@@ -127,10 +141,14 @@ show_usage_and_exit() {
       echo "                        decides what to do; add --sync to build, or"
       echo "                        --refresh-artwork to redo its artwork now."
       echo "  --set NAME            Use the iGame_NAME artwork folder as the variant."
+      echo "  --other-artwork DIR   Artwork of your own, for this run (ARTWORK_OTHER_DIR)."
+      echo "  --other-artwork-use primary|fallback|no"
+      echo "                        Try it before the packs, after them, or not at all."
       echo "  --jobs N              How many things to do at once, for this run."
       echo "  --update              Only download new archives."
       echo "  --extract             Only extract; does not queue or install."
-      echo "  --merge               Only add artwork to a folder (--dest)."
+      echo "  --merge               Only add artwork to a folder (--dest). With it,"
+      echo "                        --only-missing leaves artwork already there alone."
       echo "  --sort                Only sort/clean names in a folder (--dest)."
       echo "  --preview-new         Build the dated folder of just the new games and"
       echo "                        leave the collection alone. (--quick is the old name.)"
@@ -153,7 +171,14 @@ show_usage_and_exit() {
       echo "                        the characters # ? \\ in file and drawer names (- and +"
       echo "                        are legal on the Amiga and are left alone)."
       echo "                        What it changed is listed in logs/amiga_names.log."
-      echo "  --install-missing-tools  Install missing archive tools now."
+      echo "  --install-missing-tools  Install whatever is missing now, and nothing else"
+      echo "                        (the same as ./setup.sh --tools). With a command:"
+      echo "                        before it, whatever AUTO_INSTALL says."
+      echo "  --check-server        Log in to the download server and list one folder;"
+      echo "                        nothing is downloaded. Says banned, busy, full, no"
+      echo "                        answer and so on, and what to do. Exit code 0 means"
+      echo "                        downloads will work, 3 that they would not."
+      echo "  --doctor --offline    The setup check without asking the server."
       echo "  --check-update        Ask GitHub whether a newer release exists."
       echo "                        It only reports; it never downloads or runs anything."
       echo "  --test-notify         Send a test notification."
@@ -245,106 +270,19 @@ NOTHING_NEW_FALLBACK=0
 # with colour on.
 OS_TYPE="$(uname -s | tr '[:upper:]' '[:lower:]')"
 
-# Prompts to auto-install a missing tool via the platform's package manager.
-# Returns 0 if the tool is available afterwards, 1 otherwise. Declines
-# automatically (no prompt hang) if stdin isn't a terminal.
-offer_install_pkg() {
-  local tool_name="$1" apt_pkg="$2" brew_pkg="$3" reply
-  if [ ! -t 0 ]; then
-    echo "  (no terminal attached to answer a prompt - skipping auto-install of $tool_name)"
-    return 1
-  fi
-  # The only call site already checks --install-missing-tools; checking again
-  # here means a future one cannot forget to.
-  rp_may_install_tools || { rp_tool_missing_hint "$tool_name"; return 1; }
-  if [[ "$OS_TYPE" == "darwin" ]]; then
-    printf '%s is missing. Install it now via Homebrew (brew install %s)? [y/N] ' "$tool_name" "$brew_pkg"
-  else
-    printf '%s is missing. Install it now via apt (sudo apt install %s)? [y/N] ' "$tool_name" "$apt_pkg"
-  fi
-  read -r reply
-  case "$reply" in
-    [Yy]*)
-      if [[ "$OS_TYPE" == "darwin" ]]; then
-        local _had=0; pkg_already_installed brew "$brew_pkg" && _had=1
-        brew install "$brew_pkg" && [ "$_had" -eq 0 ] && record_installed_dep "brew" "$brew_pkg"
-      else
-        local _had=0; pkg_already_installed apt "$apt_pkg" && _had=1
-        sudo apt-get update && sudo apt-get install -y "$apt_pkg" && [ "$_had" -eq 0 ] && record_installed_dep "apt" "$apt_pkg"
-      fi
-      ;;
-    *)
-      return 1
-      ;;
-  esac
-  command -v "$tool_name" >/dev/null 2>&1
-}
-
-# Offers to build detox 3.0.1 from source on Linux/A314, using the exact
-# commands this script already documents as manual instructions.
+# Offers to build detox 3.0.1 from source on Linux/A314 (rp_build_detox in
+# lib.sh, which setup.sh uses too). Without a question when installing was
+# asked for or nobody is there to answer one.
 offer_build_detox() {
   local reply
-  if [ ! -t 0 ]; then
-    echo "  (no terminal attached to answer a prompt - skipping auto-build of detox)"
-    return 1
+  if rp_someone_there && ! rp_may_install_tools; then
+    printf 'Build and install detox 3.0.1 from source now? [y/N] '
+    read -r reply
+    case "$reply" in [Yy]*) : ;; *) return 1 ;; esac
+  elif [ "${RP_AUTO_INSTALL:-auto}" = "no" ] || [ -n "${RP_NO_AUTO_INSTALL:-}" ]; then return 1
+  elif ! rp_can_sudo; then rp_install_advice; return 1
   fi
-  printf 'Build and install detox 3.0.1 from source now? [y/N] '
-  read -r reply
-  case "$reply" in
-    [Yy]*) : ;;
-    *) return 1 ;;
-  esac
-  local build_dir
-  build_dir="$(mktemp -d)" || return 1
-
-  # If a detox binary already exists where `make install` will put it (e.g.
-  # an older pre-3.0 version the user installed themselves), it gets
-  # upgraded in place - but it was NOT originally installed by these
-  # scripts, so it must not be tracked for the uninstaller to delete later.
-  local detox_preexisted=0
-  [ -e /usr/local/bin/detox ] && detox_preexisted=1
-
-  # Only install build-dependency packages that are genuinely missing -
-  # checked individually via dpkg, since blindly apt-installing the whole
-  # list would make it look like THIS script installed something (e.g.
-  # gcc, make) that was actually already on the system beforehand, which
-  # the uninstaller would then wrongly remove later.
-  local build_deps=(git autoconf automake bison flex gcc make pkg-config)
-  local deps_to_install=()
-  local dep
-  for dep in "${build_deps[@]}"; do
-    pkg_already_installed apt "$dep" || deps_to_install+=("$dep")
-  done
-
-  (
-    set -e
-    if [ ${#deps_to_install[@]} -gt 0 ]; then
-        sudo apt-get update
-        sudo apt-get install -y "${deps_to_install[@]}"
-    fi
-    cd "$build_dir"
-    wget -q https://github.com/dharple/detox/releases/download/v3.0.1/detox-3.0.1.tar.gz
-    tar xzf detox-3.0.1.tar.gz
-    cd detox-3.0.1
-    ./configure
-    make
-    sudo make install
-  )
-  local build_status=$?
-  rm -rf "$build_dir"
-  if [ "$build_status" -eq 0 ]; then
-    for dep in "${deps_to_install[@]+"${deps_to_install[@]}"}"; do
-        record_installed_dep "apt" "$dep"
-    done
-    # `make install` for this package's Makefile puts the binary at
-    # /usr/local/bin/detox - tracked as source-build (a plain file path)
-    # since there's no package manager entry for uninstall_deps.sh to
-    # remove it through.
-    if [ "$detox_preexisted" -eq 0 ] && [ -x /usr/local/bin/detox ]; then
-        record_installed_dep "source-build" "/usr/local/bin/detox"
-    fi
-  fi
-  [ "$build_status" -eq 0 ] && command -v detox >/dev/null 2>&1
+  rp_build_detox
 }
 
 # Only showing the options? Then skip the tool and locale checks entirely -
@@ -372,6 +310,7 @@ unset _a
 
 if [ "$NO_TOOLS_NEEDED" -eq 0 ]; then
 # ----- Tool dependency check (lha, 7z, unar detox) -----
+rp_auto_install wget lha 7z unar        # installs what is missing, where it may
 missing=()
 for tool in lha 7z unar; do
     if ! command -v "$tool" >/dev/null 2>&1; then
@@ -381,29 +320,8 @@ done
 
 if [ ${#missing[@]} -ne 0 ]; then
     echo "Missing tools: ${missing[*]}"
-    still_missing=()
-    # Installing packages is setup.sh's job. A build or a nightly run must
-    # never surprise you with a sudo prompt or a package manager, so the
-    # default here is to say what is missing and how to fix it.
-    # --install-missing-tools asks to install them from here, as before.
-    if [ "${INSTALL_MISSING_TOOLS:-0}" -eq 1 ]; then
-        for tool in "${missing[@]}"; do
-            case "$tool" in
-                lha)  apt_pkg="lhasa";      brew_pkg="lha" ;;
-                7z)   apt_pkg="p7zip-full"; brew_pkg="p7zip" ;;
-                unar) apt_pkg="unar";       brew_pkg="unar" ;;
-            esac
-            if offer_install_pkg "$tool" "$apt_pkg" "$brew_pkg"; then
-                echo "  $tool is now available."
-            else
-                still_missing+=("$tool")
-            fi
-        done
-    else
-        still_missing=("${missing[@]}")
-        echo "  Run ./setup.sh to install everything that's needed,"
-        echo "  or ./start.sh --install-missing-tools to install just these now."
-    fi
+    still_missing=("${missing[@]}")
+    rp_missing_hint | sed 's/^/  /'
     if [ ${#still_missing[@]} -ne 0 ]; then
         echo
         echo "Still missing: ${still_missing[*]}"
@@ -431,35 +349,11 @@ if [ ${#missing[@]} -ne 0 ]; then
     fi
 fi
 
-# ----- unlzx check and detailed help -----
+# ----- unlzx check -----
+# Not a reason to stop: it only matters for the few .lzx archives, and unar
+# can usually open those too.
 if ! command -v unlzx >/dev/null 2>&1; then
-    echo "'unlzx' is not installed or not in PATH."
-    echo "unlzx is required to extract LZX archives used by Retroplay sets."
-    echo "It has no standard apt/brew package, so it can't be auto-installed -"
-    echo "it must be downloaded from Aminet and built from source:"
-    echo
-    echo "You can download unlzx from Aminet (Amiga archive site):"
-    echo "  https://aminet.net/package/util/arc/unlzx"
-    echo
-    echo "Build hints (gcc) for modern systems:"
-    echo
-    echo "On macOS (with Xcode CLI tools and Homebrew):"
-    echo "  # Ensure you have a working gcc/clang toolchain"
-    echo "  # Then from the extracted unlzx source directory:"
-    echo "  gcc -O2 -std=c99 -Wall -Wextra -o unlzx unlzx.c"
-    echo "  strip unlzx"
-    echo "  # Finally place it somewhere on your PATH, e.g.:"
-    echo "  sudo mv unlzx /usr/local/bin/"
-    echo
-    echo "On Linux (Debian/Ubuntu-style):"
-    echo "  sudo apt-get install build-essential"
-    echo "  # Then from the extracted unlzx source directory:"
-    echo "  gcc -O2 -pipe -fomit-frame-pointer -std=c99 -Wall -Wextra -o unlzx unlzx.c"
-    echo "  strip unlzx"
-    echo "  sudo mv unlzx /usr/local/bin/"
-    echo
-    echo "After installation, ensure 'unlzx' is on your PATH and re-run this script."
-    exit 1
+    rp_warn "unlzx is not installed - .lzx archives will be tried with unar instead (./setup.sh --tools can build it)"
 fi
 # ----- Detox version check (Debian/A314 only) -----
 # This gate runs before normal option parsing (further below), so do a quick
@@ -670,7 +564,8 @@ while [ $# -gt 0 ]; do
       exec "$SCRIPT_DIR/update.sh" --check
       ;;
     --doctor)
-      exec "$SCRIPT_DIR/doctor.sh"
+      shift
+      exec "$SCRIPT_DIR/doctor.sh" ${1+"$@"}
       ;;
     --status)
       rp_print_status
@@ -785,6 +680,18 @@ while [ $# -gt 0 ]; do
     --refresh-artwork|--overwrite-artwork)
       MERGE_EXTRA_ARGS+=(--refresh-artwork)
       shift
+      ;;
+    --other-artwork)
+      rp_require_option_value "$1" "$#" "${2-}"
+      export RP_OTHER_DIR_OVERRIDE="$2"; rp_finish_other_artwork
+      shift 2
+      ;;
+    --other-artwork-use)
+      rp_require_option_value "$1" "$#" "${2-}"
+      case "$2" in primary|first|fallback|last|no|off|none) ;;
+        *) echo "--other-artwork-use takes primary, fallback or no (got '$2')" >&2; exit 4 ;; esac
+      export RP_OTHER_USE_OVERRIDE="$2"; rp_finish_other_artwork
+      shift 2
       ;;
     --only-missing)
       ONLY_MISSING_OPT=1
@@ -1070,7 +977,8 @@ build_extract_args() {
 # the config itself).
 if [ "$ACTION" != "auto" ]; then
   [ -z "$SORT_OPT" ] && SORT_OPT="--$RP_FILESYSTEM"
-  [ -z "$ART_ORDER_OPT" ] && ART_ORDER_OPT="$RP_ART_ORDER"
+  # (not for a merge: merge.sh knows the order for each set, e.g. ART_ORDER_RTG)
+  [ -z "$ART_ORDER_OPT" ] && [ "$ACTION" != "merge" ] && ART_ORDER_OPT="$RP_ART_ORDER"
   [ -z "$DEMO_ART_OPT" ] && DEMO_ART_OPT="$RP_DEMO_ART_ORDER"
 fi
 
@@ -1100,7 +1008,16 @@ if [ "$ACTION" = "auto" ]; then
     --aga|--ecs|--rtg|--aga-laced|--ecs-laced) engine_args+=("$MERGE_OPT") ;;
     *)
       if [ -n "$SET_OPT" ]; then engine_args+=(--set "$SET_OPT")
-      else engine_args+=(--variants default); fi ;;
+      # Nothing named: the collections in retroplay.conf (VARIANTS), which is
+      # what all.sh builds when it is told nothing. This used to ask for one
+      # called "default": a folder build/retro with the ECS artwork, whatever
+      # the settings said, and nothing looks for games there. Only with --dest,
+      # which takes one collection, and several in the settings, is it still used.
+      elif [ -n "$DEST_OPT" ]; then
+        # shellcheck disable=SC2086
+        set -- $(printf '%s' "$RP_VARIANTS" | tr ',' ' ')
+        [ "$#" -eq 1 ] || engine_args+=(--variants default)
+      fi ;;
   esac
   [ -n "$DEST_OPT" ] && engine_args+=(--dest "$DEST_OPT")
   [ -n "$ART_ORDER_OPT" ] && engine_args+=(--art "$ART_ORDER_OPT")
@@ -1110,6 +1027,11 @@ if [ "$ACTION" = "auto" ]; then
   [ "$DETOX_EXPLICIT" = "yes" ] && engine_args+=(--detox)
   [ "$AMIGA_NAMES_EXPLICIT" = "no" ] && engine_args+=(--no-amiga-names)
   [ "$AMIGA_NAMES_EXPLICIT" = "yes" ] && engine_args+=(--amiga-names)
+  # --refresh-artwork is collected for the merge stage, and a sync runs that
+  # stage inside all.sh - which has always accepted it. It used to stop here,
+  # so "./aga.sh --refresh-artwork" built the collection and quietly left
+  # every existing picture as it was.
+  [ "${#MERGE_EXTRA_ARGS[@]}" -gt 0 ] && engine_args+=("${MERGE_EXTRA_ARGS[@]}")
   [ "$DEBUG_MODE" -eq 1 ] && engine_args+=(--debug)
   [ "$CLEAN_OPT" -eq 1 ] && engine_args+=(--clean)
   [ "$SKIP_UPDATE" -eq 1 ] && engine_args+=(--skip-update)
@@ -1141,7 +1063,23 @@ if [ "$ACTION" = "auto" ]; then
 
 elif [ "$ACTION" = "merge" ]; then
   build_merge_args
-  run_step "merge.sh" ./merge.sh "${merge_args[@]+"${merge_args[@]}"}"
+  # Nothing named: every collection in the settings that has been built, each
+  # with its own artwork. With none of them there, merge.sh explains.
+  merge_these=()
+  if [ -z "$MERGE_OPT" ] && [ -z "$SET_OPT" ] && [ -z "$DEST_OPT" ] && [ -z "$REPORT_MISSING_OPT" ]; then
+    for _v in $(printf '%s' "$RP_VARIANTS" | tr ',' ' '); do
+      [ -d "$RP_BUILD_ROOT/retro_$(rp_variant_suffix "$_v")" ] && merge_these+=("$_v")
+    done
+  fi
+  if [ "${#merge_these[@]}" -gt 0 ]; then
+    TOTAL_STEPS="${#merge_these[@]}"
+    for _v in "${merge_these[@]}"; do
+      run_step "merge.sh (retro_$(rp_variant_suffix "$_v"))" ./merge.sh --set "$(rp_variant_suffix "$_v")" \
+        -d "$RP_BUILD_ROOT/retro_$(rp_variant_suffix "$_v")" "${merge_args[@]+"${merge_args[@]}"}"
+    done
+  else
+    run_step "merge.sh" ./merge.sh "${merge_args[@]+"${merge_args[@]}"}"
+  fi
 
 elif [ "$ACTION" = "update" ]; then
   # Standalone --update: pass update.sh's own exit code straight through

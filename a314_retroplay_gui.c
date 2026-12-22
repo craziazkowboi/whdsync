@@ -1,1015 +1,5853 @@
 /*
- * a314_retroplay_gui.c
+ * a314_retroplay_gui.c - whdsync front end for the Amiga side of an A314
  *
- * AmigaOS 3.x (Kickstart/Workbench 2.04+) GadTools front end for the
- * Amiga Retroplay toolkit's start.sh, run on the Raspberry Pi side of an
- * A314 bridge.
+ * Runs the whdsync scripts on the Raspberry Pi from a window on the Amiga,
+ * shows what they print as it happens, and can copy the finished games
+ * across.
  *
- * WHAT THIS DOES:
- *   - Opens a window with checkboxes/fields for every start.sh option
- *   - Builds the equivalent command line when you press Execute
- *   - Runs it via the PI_EXEC_PREFIX command below, capturing its output
- *     line-by-line into a scrolling log in the window
- *   - Optionally ("Merge with Amiga on completion"), once that finishes:
- *       1. Asks for an Amiga-side archive destination folder (ASL requester)
- *       2. Copies the Pi's retro/ tree into that folder
- *       3. Asks for your WHDLoad directory (ASL requester)
- *       4. Copies every new-or-changed file from the archive folder into
- *          the WHDLoad directory (skips anything with an illegal filename
- *          character, logging what was skipped and why)
- *       5. Remembers both folders as the defaults for next time
+ * REQUIREMENTS
+ *   Any Amiga with an A314 (or its software on a PiStorm), running
+ *   Workbench 1.3, 2.0, 2.1, 3.0, 3.1, 3.5, 3.9 or 3.2.x. Nothing else: no
+ *   MUI, no extra libraries. The window draws its own controls with calls
+ *   that have been in the Kickstart ROM since 1.2, and takes the newer ones
+ *   (the 3D colours of your palette, the ASL drawer requester, public
+ *   screens) only after checking that the system has them. Every such call
+ *   is behind "if (v36)"; tests/run_tests.sh checks that.
+ *   It fits a 640 x 200 screen, and uses the extra room of a bigger one.
  *
- * *** THE TWO THINGS YOU MUST FIX BEFORE THIS WILL DO ANYTHING USEFUL ***
+ * WHAT IT DOES
+ *   Simple         Build all, RTG, AGA or ECS with the settings in
+ *                  retroplay.conf; check the download server; a page of
+ *                  tools. Press Start.
+ *   Advanced       Tick "Advanced" (bottom left): every task and option
+ *                  start.sh has, and every everyday setting. "Save settings"
+ *                  writes them to retroplay.conf in this program's folder.
+ *   Tooltips       Rest the pointer on anything for a moment, or press Help.
  *
- *   1. PI_EXEC_PREFIX - whatever you currently type on the Amiga to run a
- *      shell command on the Pi over A314 (a "pi" command in C:, a
- *      com0:-style serial bridge, etc). Final command line run is:
- *          <PI_EXEC_PREFIX> start.sh <flags built from the gadgets>
- *      If your real invocation needs different argument order/quoting,
- *      edit BuildAndRunCommand() - that's the only place it matters.
+ * WHERE TO PUT IT
+ *   In the whdsync main folder on the Pi share - the folder holding
+ *   artwork/, build/ and downloads/ (for example PI0:whdsync). Then "Save
+ *   settings" writes the retroplay.conf the scripts read, and the other
+ *   folders are found without setting anything. Anywhere else works too:
+ *   set the folders on the Set-up page.
  *
- *   2. PI_BUILD_SOURCE - the Amiga-visible path to the Pi's "build"
- *      folder, the one that holds retro_aga, retro_ecs, retro_rtg,
- *      retro_aga_laced and retro_ecs_laced (e.g. wherever A314's shared
- *      filesystem mounts it, such as "PI0:whdsync/build"). The collection
- *      copied in step 2 is the one for the variant ticked in the window:
- *      <PI_BUILD_SOURCE>/retro_<variant>. This used to be PI_RETRO_SOURCE,
- *      pointing at a single "retro" folder that the scripts stopped
- *      producing when they moved to one collection per variant.
+ * HOW A RUN REACHES THE PI
+ *   <Pi command> python3 <scripts folder>/a314_run.py <script> <options>
+ *   "Pi command" is whatever runs a Pi program from the Amiga shell - the
+ *   A314 "pi" command by default.
  *
- *   Both are plain #defines a few lines below the #includes. The window
- *   prints both values in its log when it opens, so a wrong one is visible
- *   before anything runs.
+ *   The pi command insists on a console: it reads pr_CIS, refuses to start
+ *   if that is not interactive, asks it for raw mode and waits on it for
+ *   key presses. So this program IS the console it talks to. The two file
+ *   handles given to the shell point at a message port of our own, and
+ *   RunPackets() below answers the DOS packets that arrive there. What the
+ *   Pi prints is shown the moment it is written, no temporary file is
+ *   needed, and Stop can "type" Ctrl-C, which interrupts the run on the Pi
+ *   itself. The same packets have worked since AmigaDOS 1.2.
+ *   Every run has its own console (struct Con). One that will not end is let
+ *   go of: its console goes on answering it, while the window is free again.
  *
- * BUILDING:
- *   With vbcc (m68k-amigaos target):
- *     vc +aos68k -c99 -O2 -lauto a314_retroplay_gui.c -o A314RetroplayGUI
- *   With SAS/C:
- *     sc a314_retroplay_gui.c link
+ *   Mount Pi first sees whether the Pi answers, because the A314's file
+ *   system gives up for good when it is mounted too early, and then hands the
+ *   Amiga's own Mount command the entry it finds, or one made here.
  *
- *   Needs gadtools.library and asl.library (both built into OS 2.04+/3.x,
- *   no extra install).
+ *   The pi command always ends with return code 0, whatever happened on the
+ *   Pi. a314_run.py therefore prints the script's real exit code as its last
+ *   line, which is read here and not shown.
  *
- * NOT YET WIRED UP / KNOWN GAPS:
- *   - PI_EXEC_PREFIX and PI_BUILD_SOURCE (see above) - the two load-bearing
- *     unknowns about your specific A314 setup.
- *   - The pipe-based output capture and the recursive copy/compare logic
- *     use standard, well-documented AmigaDOS techniques (PIPE: device,
- *     Examine()/ExNext(), DateStamp fields, the "Copy CLONE" shell command)
- *     but none of this has been compile-tested in this environment - treat
- *     it as a strong starting point, not a guarantee.
- *   - "Illegal filename character" is checked as ':', '/', and control
- *     characters (the ones AmigaDOS filesystems genuinely can't store in a
- *     filename), plus '"' and '*', which AmigaDOS cannot pass safely inside
- *     a quoted argument to Copy. It does not re-check the length limits
- *     sort.sh already enforces on the Pi side.
+ * BUILDING
+ *   amiga/build.sh builds the A314RetroplayGUI supplied with Debian's
+ *   m68k-linux-gnu-gcc and the NDK 3.x includes; see that file. With an
+ *   Amiga compiler (these lines are not what the supplied one was made with):
+ *   vbcc:   vc +kick13 -O2 a314_retroplay_gui.c -lamiga -o A314RetroplayGUI
+ *   SAS/C:  sc DATA=FAR a314_retroplay_gui.c LINK LIB lib:amiga.lib
+ *              TO A314RetroplayGUI
+ *   gcc:    m68k-amigaos-gcc -O2 -mcrt=nix13 a314_retroplay_gui.c
+ *              -o A314RetroplayGUI
  *
- * STRING SAFETY:
- *   Every command line and path is built with AppendStr()/CopyStr(), which
- *   never write past the end of a buffer and report when something did not
- *   fit. A command or path that does not fit is refused and logged - never
- *   run or copied truncated, because a truncated path names a different
- *   file.
- *   - Window layout uses fixed coordinates sized for an 800x600-ish
- *     screen; adjust WIN_WIDTH/WIN_HEIGHT and the per-gadget ng_TopEdge
- *     values if you're on a smaller display (e.g. NTSC 640x400).
+ *   Written in plain C89: no // comments, no compound literals, no snprintf.
+ *   All string handling goes through the bounded helpers below;
+ *   tests/run_tests.sh compiles this file on the build machine and runs
+ *   those, the settings code and the command lines it builds.
+ *
+ * Copyright (c) 2025-2026 Craziazkowboi and whdsync contributors
+ * License: MIT - see LICENSE
  */
 
 #include <exec/types.h>
 #include <exec/memory.h>
-#include <intuition/intuition.h>
-#include <intuition/screens.h>
-#include <libraries/gadtools.h>
-#include <libraries/asl.h>
-#include <workbench/startup.h>
+#include <exec/ports.h>
+#include <exec/io.h>
+#include <exec/libraries.h>
+#include <devices/timer.h>
+#include <devices/inputevent.h>
 #include <dos/dos.h>
+#include <dos/dosextens.h>
 #include <dos/dostags.h>
+#include <graphics/gfxbase.h>
+#include <graphics/gfxmacros.h>
+#include <graphics/rastport.h>
+#include <graphics/text.h>
+#include <intuition/intuition.h>
+#include <intuition/intuitionbase.h>
+#include <intuition/screens.h>
+#include <libraries/asl.h>
+#include <utility/tagitem.h>
+#include <workbench/startup.h>
 
-#include <clib/exec_protos.h>
-#include <clib/intuition_protos.h>
-#include <clib/gadtools_protos.h>
-#include <clib/dos_protos.h>
-#include <clib/graphics_protos.h>
-#include <clib/alib_protos.h>
-#include <clib/asl_protos.h>
+#include <proto/exec.h>
+#include <proto/dos.h>
+#include <proto/intuition.h>
+#include <proto/graphics.h>
+#include <proto/console.h>
+#include <proto/asl.h>
 
-#include <stdio.h>
 #include <string.h>
-#include <stdlib.h>
 
-/* ################################################################## */
-/* ##                                                              ## */
-/* ##   EDIT THESE TWO LINES FOR YOUR A314 SET-UP BEFORE BUILDING    ## */
-/* ##                                                              ## */
-/* ##   PI_EXEC_PREFIX   what you type on the Amiga to run a command ## */
-/* ##                    on the Pi, followed by a space ("pi ")      ## */
-/* ##   PI_BUILD_SOURCE  the Pi's whdsync build/ folder as the Amiga ## */
-/* ##                    sees it (holds retro_aga, retro_ecs, ...)   ## */
-/* ##                                                              ## */
-/* ##   The window prints both when it opens, so a wrong one shows   ## */
-/* ##   up before anything is run.                                   ## */
-/* ##                                                              ## */
-/* ################################################################## */
-#define PI_EXEC_PREFIX   "pi "
-#define PI_BUILD_SOURCE  "PI0:whdsync/build"
-/* ################################################################## */
+#define APP_RELEASE  "0.9.4"
+const char versionTag[] = "$VER: A314RetroplayGUI 0.9.4 (23.12.2026)";
 
-#define WIN_WIDTH  620
-#define WIN_HEIGHT 440
-#define LOG_LINES  200
-
-#define CONFIG_FILE   "PROGDIR:A314RetroplayGUI.prefs"
-#define COPY_LOG_FILE "PROGDIR:A314RetroplayGUI_copylog.txt"
-
-#define PATH_BUF_SIZE 256
-
-struct Library *IntuitionBase = NULL;
-struct Library *GadToolsBase  = NULL;
-struct Library *GfxBase       = NULL;
-struct Library *AslBase       = NULL;
-
-struct Screen  *scr = NULL;
-struct Window  *win = NULL;
-struct Gadget  *glist = NULL;
-struct Gadget  *gad[64];
-void           *vi = NULL;
-
-/* Gadget IDs */
-enum {
-    GID_ACT_AUTO, GID_ACT_UPDATE, GID_ACT_EXTRACT, GID_ACT_MERGE,
-    GID_ACT_SORT, GID_ACT_QUICK, GID_ACT_STATUS, GID_ACT_DOCTOR,
-
-    GID_SET_ECS, GID_SET_AGA, GID_SET_RTG, GID_SET_ECSLACED, GID_SET_AGALACED,
-
-    GID_FS_FFS, GID_FS_PFS,
-
-    GID_NO_DETOX, GID_DEBUG, GID_MERGE_AMIGA,
-
-    GID_REBUILD, GID_SKIP_UPDATE, GID_REFRESH_ART, GID_VERBOSE,
-
-    GID_DEST_STR, GID_ART_STR, GID_DEMOART_STR, GID_SET_STR,
-
-    GID_EXECUTE, GID_QUIT,
-
-    GID_LOG_LIST,
-
-    GID_COUNT
-};
-
-/* One-of-a-group checkbox IDs, used to enforce mutual exclusivity */
-static const int actionGroup[] = { GID_ACT_AUTO, GID_ACT_UPDATE, GID_ACT_EXTRACT,
-                                    GID_ACT_MERGE, GID_ACT_SORT, GID_ACT_QUICK,
-                                    GID_ACT_STATUS, GID_ACT_DOCTOR, -1 };
-static const int setGroup[]    = { GID_SET_ECS, GID_SET_AGA, GID_SET_RTG,
-                                    GID_SET_ECSLACED, GID_SET_AGALACED, -1 };
-static const int fsGroup[]     = { GID_FS_FFS, GID_FS_PFS, -1 };
-
-char destBuf[128]    = "";
-char artBuf[128]     = "";
-char demoArtBuf[128] = "";
-char setBuf[64]      = "";
-
-/* Persisted across runs via CONFIG_FILE */
-char archiveDestBuf[PATH_BUF_SIZE] = "";
-char whdloadDestBuf[PATH_BUF_SIZE] = "";
-
-/* Defined further down; AppendLog needs CopyStr before its definition. */
-BOOL CopyStr(char *dst, const char *src, int dstSize);
-
-struct List logList;
-int logCount = 0;
-
-BPTR gCopyLogFH = 0;
+/* Room for the ASL requester and a deep drawer walk. SAS/C and libnix read
+   this; the icon asks for the same from Workbench. */
+long __stack = 16384;
 
 /* ------------------------------------------------------------------ */
-/* Small helpers                                                       */
+/* Files and sizes                                                     */
 /* ------------------------------------------------------------------ */
+/* retroplay.conf is in the whdsync folder (see SetConfPaths()); the rest is
+   in this program's own folder, mostly the same one. SetPaths() puts "PROGDIR:" in front on
+   2.0 and later; 1.3 has no PROGDIR:, so there the program makes its folder
+   the current one and the names are used as they are. */
+#define CMD_SIZE    1024
+#define PATH_SIZE   256
+#define N_CONF     "retroplay.conf"
+#define N_CONFNEW  "retroplay.conf.new"
+#define N_CONFBAK  "retroplay.conf.bak"
+#define N_PREFS    "A314RetroplayGUI.prefs"
+#define N_COPYLOG  "A314RetroplayGUI_copylog.txt"
+#define N_OUTPUT   "A314RetroplayGUI_output.txt"
+static char fConf[PATH_SIZE], fConfNew[PATH_SIZE], fConfBak[PATH_SIZE], fPrefs[40], fCopyLog[48], fOutput[48];
 
-void AppendLog(char *text)
-{
-    struct Node *n;
-    char *copy;
+#define RC_SENTINEL   "@@whdsync-exit="
+#define RUNNER        "a314_run.py"
+#define TEMP_NAME     "A314GUI.tmp"
 
-    copy = (char *)AllocVec(strlen(text) + 1, MEMF_CLEAR);
-    if (!copy) return;
-    CopyStr(copy, text, strlen(text) + 1);
+#define RAW_SIZE    256
+#define LINE_SIZE   512
+#define MAX_LOG     500
+#define MAX_CHOICE  10
+#define MAX_LIST    8
+#define COPY_BUF    32768
 
-    n = (struct Node *)AllocVec(sizeof(struct Node), MEMF_CLEAR);
-    if (!n) { FreeVec(copy); return; }
-    n->ln_Name = copy;
+struct IntuitionBase *IntuitionBase = NULL;
+struct GfxBase *GfxBase = NULL;
+struct Library *AslBase = NULL;
+struct Device *ConsoleDevice = NULL;
 
-    if (logCount >= LOG_LINES) {
-        struct Node *old = (struct Node *)RemHead(&logList);
-        if (old) {
-            FreeVec(old->ln_Name);
-            FreeVec(old);
-            logCount--;
-        }
-    }
-    AddTail(&logList, n);
-    logCount++;
+/* A second process of ours starts in ChildMain(), without the register SAS/C
+   keeps its data in. */
+#ifdef __SASC
+#define SAVEDS __saveds
+#else
+#define SAVEDS
+#endif
 
-    if (win) {
-        GT_SetGadgetAttrs(gad[GID_LOG_LIST], win, NULL,
-            GTLV_Labels, (ULONG)&logList,
-            GTLV_Top, (logCount > 10) ? logCount - 10 : 0,
-            TAG_END);
-    }
-}
+/* TRUE on 2.0 (V36) and later. Nothing newer than Kickstart 1.2 may be
+   called unless this is set. */
+static BOOL v36 = FALSE;
 
-BOOL IsChecked(int id)
-{
-    return (gad[id]->Flags & GFLG_SELECTED) ? TRUE : FALSE;
-}
+/* ================================================================== */
+/* Bounded string helpers.                                             */
+/* Every one of these is compiled and run on the build machine by      */
+/* tests/run_tests.sh, so they use nothing but <string.h> and BOOL.    */
+/* ================================================================== */
 
-void SetChecked(int id, BOOL on)
-{
-    GT_SetGadgetAttrs(gad[id], win, NULL,
-        GTCB_Checked, on ? TRUE : FALSE,
-        TAG_END);
-}
-
-/* Enforces "only one checked" within a group when `changedId` was just
-   toggled on. Pass a -1 terminated array of gadget IDs. */
-void EnforceGroup(const int *group, int changedId)
-{
-    int i;
-    if (!IsChecked(changedId)) return;
-    for (i = 0; group[i] != -1; i++) {
-        if (group[i] != changedId) SetChecked(group[i], FALSE);
-    }
-}
-
-void StripNewline(char *s)
-{
-    int len = strlen(s);
-    while (len > 0 && (s[len-1] == '\n' || s[len-1] == '\r')) s[--len] = 0;
-}
-
-/* CopyStr: strlcpy-style copy that always terminates. Returns TRUE when
-   the whole of src fitted. (Amiga compilers do not all ship strlcpy.) */
+/* Copies src into dst (dstSize bytes, always terminated).
+   TRUE when all of it fitted; FALSE when it had to be cut short. */
 BOOL CopyStr(char *dst, const char *src, int dstSize)
 {
-    int n;
+    int i;
     if (dstSize <= 0) return FALSE;
-    for (n = 0; src[n] && n < dstSize - 1; n++) dst[n] = src[n];
-    dst[n] = 0;
-    return src[n] == 0;
+    for (i = 0; i < dstSize - 1 && src[i]; i++) dst[i] = src[i];
+    dst[i] = 0;
+    return src[i] == 0 ? TRUE : FALSE;
 }
 
-/* AppendStr: strlcat-style append that always terminates. Returns TRUE when
-   the whole of src fitted; on FALSE the buffer holds a truncated result
-   that callers must not use. */
+/* Appends src to the string in dst. Same rules as CopyStr. */
 BOOL AppendStr(char *dst, const char *src, int dstSize)
 {
-    int len = strlen(dst);
-    if (len >= dstSize) return FALSE;
+    int len = (int)strlen(dst);
+    if (len >= dstSize - 1) return src[0] == 0 ? TRUE : FALSE;
     return CopyStr(dst + len, src, dstSize - len);
 }
 
-/* Joins a directory and a name, only inserting "/" when the directory
-   isn't a bare volume/assign root (which already ends in ":").
-   Returns FALSE when the result would not fit - the caller must then skip
-   that entry: a truncated path names a different file. */
-BOOL JoinPath(char *dir, char *name, char *out, int outSize)
+/* dir + name, with a "/" only where one is needed: not after a volume or
+   assign ("DH0:"), not after a "/" already there, not with no dir at all.
+   FALSE when the result did not fit (out then holds a cut-short path,
+   which callers must not use). */
+BOOL JoinPath(const char *dir, const char *name, char *out, int outSize)
 {
-    int len = strlen(dir), n;
-    if (len > 0 && dir[len - 1] == ':') {
-        n = snprintf(out, outSize, "%s%s", dir, name);
-    } else {
-        n = snprintf(out, outSize, "%s/%s", dir, name);
+    int len = (int)strlen(dir);
+    if (!CopyStr(out, dir, outSize)) return FALSE;
+    if (len > 0 && dir[len - 1] != ':' && dir[len - 1] != '/') {
+        if (!AppendStr(out, "/", outSize)) return FALSE;
     }
-    return n >= 0 && n < outSize;
+    return AppendStr(out, name, outSize);
 }
 
-/* Characters a text field may not contain. The value travels through an
-   AmigaDOS command line and then a shell on the Pi; a quote, '*' (the
-   AmigaDOS escape character) or any shell metacharacter would change what
-   is run there. None of them belongs in a path, an art order or a set
-   name, so they are refused rather than escaped. */
+/* Text that goes to the Pi - into a command line or into retroplay.conf -
+   may only hold characters that mean nothing to the Amiga shell, the Pi's
+   shell or the settings file: letters, digits, space and / . _ - + , : = @
+   % ~. Everything else is refused rather than escaped: quotes, $, `, ;
+   (a comment in an AmigaDOS script), * (AmigaDOS's escape character),
+   wildcards, redirection, brackets and control characters. */
 BOOL IsSafeFieldText(const char *s)
 {
-    const char *bad = "\"'`$\\*;&|<>(){}!\n\r";
-    int i;
-    for (i = 0; s[i]; i++) {
-        if ((unsigned char)s[i] < 32 || strchr(bad, s[i])) return FALSE;
-    }
-    return TRUE;
-}
-
-/* ------------------------------------------------------------------ */
-/* Persisted config (archive + WHDLoad destinations)                   */
-/* ------------------------------------------------------------------ */
-
-void LoadConfig(void)
-{
-    BPTR fh;
-    char line[PATH_BUF_SIZE];
-
-    archiveDestBuf[0] = 0;
-    whdloadDestBuf[0] = 0;
-
-    fh = Open(CONFIG_FILE, MODE_OLDFILE);
-    if (!fh) return;
-
-    if (FGets(fh, line, sizeof(line))) {
-        StripNewline(line);
-        CopyStr(archiveDestBuf, line, sizeof(archiveDestBuf));
-    }
-    if (FGets(fh, line, sizeof(line))) {
-        StripNewline(line);
-        CopyStr(whdloadDestBuf, line, sizeof(whdloadDestBuf));
-    }
-    Close(fh);
-}
-
-void SaveConfig(void)
-{
-    BPTR fh;
-    fh = Open(CONFIG_FILE, MODE_NEWFILE);
-    if (!fh) {
-        AppendLog("Warning: could not save archive/WHDLoad defaults.");
-        return;
-    }
-    FPuts(fh, archiveDestBuf);
-    FPuts(fh, "\n");
-    FPuts(fh, whdloadDestBuf);
-    FPuts(fh, "\n");
-    Close(fh);
-}
-
-/* ------------------------------------------------------------------ */
-/* ASL directory picker.                                                */
-/* Uses the standard file requester and takes only the Drawer field -   */
-/* the classic, reliable way to let someone "pick a directory" with ASL */
-/* without depending on a drawers-only mode that may not exist on every */
-/* asl.library version. Point it at any file inside the folder you want.*/
-/* ------------------------------------------------------------------ */
-
-BOOL PickDrawer(char *title, char *initial, char *outBuf, int outBufSize)
-{
-    struct FileRequester *fr;
-    BOOL ok = FALSE;
-
-    fr = (struct FileRequester *)AllocAslRequestTags(ASL_FileRequest, TAG_END);
-    if (!fr) {
-        AppendLog("ERROR: could not allocate file requester.");
+    const char *ok = " /._-+,:=@%~";
+    for (; *s; s++) {
+        unsigned char c = (unsigned char)*s;
+        if (c >= 'a' && c <= 'z') continue;
+        if (c >= 'A' && c <= 'Z') continue;
+        if (c >= '0' && c <= '9') continue;
+        if (c != 0 && strchr(ok, c) != NULL) continue;
         return FALSE;
     }
-
-    if (AslRequestTags(fr,
-            ASLFR_TitleText,     (ULONG)title,
-            ASLFR_InitialDrawer, (ULONG)initial,
-            ASLFR_RejectIcons,   TRUE,
-            TAG_END))
-    {
-        if (CopyStr(outBuf, fr->fr_Drawer, outBufSize)) {
-            ok = TRUE;
-        } else {
-            AppendLog("ERROR: that folder's path is too long to use here.");
-        }
-    }
-
-    FreeAslRequest(fr);
-    return ok;
-}
-
-/* ------------------------------------------------------------------ */
-/* Illegal-filename check + skip logging                                */
-/* ------------------------------------------------------------------ */
-
-BOOL HasIllegalChars(char *name)
-{
-    int i;
-    for (i = 0; name[i]; i++) {
-        unsigned char c = (unsigned char)name[i];
-        /* '"' and '*' are legal in some Amiga filenames but cannot be put
-           inside the quoted Copy argument below without changing it. */
-        if (c == ':' || c == '/' || c == '"' || c == '*' || c < 32) return TRUE;
-    }
-    return FALSE;
-}
-
-void LogSkip(char *path, char *reason)
-{
-    char line[320];
-    snprintf(line, sizeof(line), "SKIPPED: %s (%s)", path, reason);
-    if (gCopyLogFH) {
-        FPuts(gCopyLogFH, line);
-        FPuts(gCopyLogFH, "\n");
-    }
-    AppendLog(line);
-}
-
-void OpenCopyLog(void)
-{
-    gCopyLogFH = Open(COPY_LOG_FILE, MODE_NEWFILE);
-    if (!gCopyLogFH) {
-        AppendLog("Warning: could not open copy log file.");
-    }
-}
-
-void CloseCopyLog(void)
-{
-    if (gCopyLogFH) {
-        Close(gCopyLogFH);
-        gCopyLogFH = 0;
-    }
-}
-
-/* ------------------------------------------------------------------ */
-/* Date comparison, done directly on DateStamp fields rather than      */
-/* trusting a remembered library-call sign convention.                 */
-/* ------------------------------------------------------------------ */
-
-BOOL IsNewer(struct DateStamp *a, struct DateStamp *b)
-{
-    if (a->ds_Days   != b->ds_Days)   return a->ds_Days   > b->ds_Days;
-    if (a->ds_Minute != b->ds_Minute) return a->ds_Minute > b->ds_Minute;
-    return a->ds_Tick > b->ds_Tick;
-}
-
-/* ------------------------------------------------------------------ */
-/* File copy (shells out to the standard "Copy CLONE" command so dates, */
-/* comments and protection bits are preserved - simpler and more       */
-/* reliable than a hand-rolled Read/Write loop).                       */
-/* ------------------------------------------------------------------ */
-
-BOOL CopyOneFile(char *src, char *dst)
-{
-    char cmd[2 * PATH_BUF_SIZE + 32];
-    LONG rc;
-    int n;
-    n = snprintf(cmd, sizeof(cmd), "Copy CLONE \"%s\" \"%s\"", src, dst);
-    if (n < 0 || n >= (int)sizeof(cmd)) return FALSE;   /* never run a cut-off command */
-    rc = SystemTagList(cmd, NULL);
-    return (rc == 0);
-}
-
-/* Copies srcPath -> dstPath only if dstPath doesn't exist yet, or exists
-   but is older than srcPath. srcFib is the already-Examine()'d info for
-   srcPath (avoids a second Lock/Examine on the source). */
-void CopyFileIfNewer(char *srcPath, char *dstPath, struct FileInfoBlock *srcFib)
-{
-    BPTR dstLock;
-    struct FileInfoBlock *dstFib;
-    BOOL needCopy = TRUE;
-
-    dstFib = (struct FileInfoBlock *)AllocVec(sizeof(struct FileInfoBlock), MEMF_CLEAR | MEMF_PUBLIC);
-    if (!dstFib) return;
-
-    dstLock = Lock(dstPath, ACCESS_READ);
-    if (dstLock) {
-        if (Examine(dstLock, dstFib)) {
-            needCopy = IsNewer(&srcFib->fib_Date, &dstFib->fib_Date);
-        }
-        UnLock(dstLock);
-    }
-    FreeVec(dstFib);
-
-    if (!needCopy) return;
-
-    if (CopyOneFile(srcPath, dstPath)) {
-        AppendLog(dstPath);
-    } else {
-        LogSkip(srcPath, "copy failed");
-    }
-}
-
-/* ------------------------------------------------------------------ */
-/* Recursive tree merge: walks srcDir, mirrors its subdirectories into   */
-/* dstDir, and copies any file that's new or newer than its counterpart.*/
-/* Anything with an illegal filename character is skipped and logged.   */
-/* ------------------------------------------------------------------ */
-
-void MergeTreeRecursive(char *srcDir, char *dstDir)
-{
-    BPTR lock;
-    struct FileInfoBlock *fib;
-    char srcPath[PATH_BUF_SIZE], dstPath[PATH_BUF_SIZE];
-
-    fib = (struct FileInfoBlock *)AllocVec(sizeof(struct FileInfoBlock), MEMF_CLEAR | MEMF_PUBLIC);
-    if (!fib) return;
-
-    lock = Lock(srcDir, ACCESS_READ);
-    if (!lock) {
-        char msg[320];
-        snprintf(msg, sizeof(msg), "Could not open source directory: %s", srcDir);
-        AppendLog(msg);
-        FreeVec(fib);
-        return;
-    }
-
-    if (!Examine(lock, fib)) {
-        UnLock(lock);
-        FreeVec(fib);
-        return;
-    }
-
-    while (ExNext(lock, fib)) {
-        if (!JoinPath(srcDir, fib->fib_FileName, srcPath, sizeof(srcPath)) ||
-            !JoinPath(dstDir, fib->fib_FileName, dstPath, sizeof(dstPath))) {
-            LogSkip(fib->fib_FileName, "path too long");
-            continue;
-        }
-        if (HasIllegalChars(fib->fib_FileName)) {
-            LogSkip(srcPath, "character that cannot be copied safely");
-            continue;
-        }
-
-        if (fib->fib_DirEntryType > 0) {
-            /* Directory: make sure it exists on the destination side, then recurse */
-            BPTR dl = CreateDir(dstPath);
-            if (dl) UnLock(dl);
-            MergeTreeRecursive(srcPath, dstPath);
-        } else {
-            CopyFileIfNewer(srcPath, dstPath, fib);
-        }
-    }
-
-    UnLock(lock);
-    FreeVec(fib);
-}
-
-/* ------------------------------------------------------------------ */
-/* "Merge with Amiga on completion" - the whole flow                    */
-/* ------------------------------------------------------------------ */
-
-/* The Pi's collection folder for the variant ticked in the window, e.g.
-   retro_aga_laced - the same names all.sh gives them. FALSE when no
-   variant is ticked (the Pi may hold several collections, and guessing
-   which one to copy is how the wrong one ends up on the Amiga). */
-BOOL CollectionName(char *out, int outSize)
-{
-    char name[80];
-    int i;
-    if (setBuf[0]) {
-        /* --set NAME builds retro_<name, lower case, - as _> */
-        if (!CopyStr(name, "retro_", sizeof(name)) || !AppendStr(name, setBuf, sizeof(name)))
-            return FALSE;
-        for (i = 6; name[i]; i++) {
-            if (name[i] >= 'A' && name[i] <= 'Z') name[i] = name[i] - 'A' + 'a';
-            if (name[i] == '-') name[i] = '_';
-        }
-        return CopyStr(out, name, outSize);
-    }
-    if (IsChecked(GID_SET_ECS))      return CopyStr(out, "retro_ecs", outSize);
-    if (IsChecked(GID_SET_AGA))      return CopyStr(out, "retro_aga", outSize);
-    if (IsChecked(GID_SET_RTG))      return CopyStr(out, "retro_rtg", outSize);
-    if (IsChecked(GID_SET_ECSLACED)) return CopyStr(out, "retro_ecs_laced", outSize);
-    if (IsChecked(GID_SET_AGALACED)) return CopyStr(out, "retro_aga_laced", outSize);
-    return FALSE;
-}
-
-void DoAmigaMerge(void)
-{
-    char coll[80], source[PATH_BUF_SIZE];
-
-    if (!CollectionName(coll, sizeof(coll))) {
-        AppendLog("Merge with Amiga needs one variant ticked (ECS, AGA, RTG, ECS laced,");
-        AppendLog("AGA laced) or a set name, so it knows which collection to copy.");
-        return;
-    }
-    if (!JoinPath(PI_BUILD_SOURCE, coll, source, sizeof(source))) {
-        AppendLog("ERROR: PI_BUILD_SOURCE plus the collection name is too long.");
-        return;
-    }
-
-    OpenCopyLog();
-
-    AppendLog("=== Merge with Amiga: choose archive destination ===");
-    if (!PickDrawer("Select Amiga archive destination", archiveDestBuf,
-                     archiveDestBuf, sizeof(archiveDestBuf))) {
-        AppendLog("Merge with Amiga cancelled (no archive destination chosen).");
-        CloseCopyLog();
-        return;
-    }
-    AppendLog(archiveDestBuf);
-
-    AppendLog("=== Copying the collection from the Pi into the archive destination ===");
-    AppendLog(source);
-    MergeTreeRecursive(source, archiveDestBuf);
-
-    AppendLog("=== Merge with Amiga: choose your WHDLoad directory ===");
-    if (!PickDrawer("Select your WHDLoad directory", whdloadDestBuf,
-                     whdloadDestBuf, sizeof(whdloadDestBuf))) {
-        AppendLog("Merge with Amiga cancelled (no WHDLoad directory chosen).");
-        SaveConfig();  /* still remember the archive destination we did get */
-        CloseCopyLog();
-        return;
-    }
-    AppendLog(whdloadDestBuf);
-
-    SaveConfig();
-
-    AppendLog("=== Copying new/changed files into the WHDLoad directory ===");
-    MergeTreeRecursive(archiveDestBuf, whdloadDestBuf);
-
-    CloseCopyLog();
-    AppendLog("Merge with Amiga complete.");
-    AppendLog("Skipped-file log (if any): " COPY_LOG_FILE);
-}
-
-/* ------------------------------------------------------------------ */
-/* Command building                                                    */
-/* ------------------------------------------------------------------ */
-
-void RunCommandCapture(char *cmdline);
-
-void BuildAndRunCommand(void)
-{
-    char cmd[640];
-    char argbuf[600];
-    BOOL fits = TRUE;
-
-    /* Every piece goes through AppendStr, and "fits" collects whether all
-       of them did. The four text fields together can exceed the old fixed
-       512-byte buffer, which the old unbounded appends ran straight past. */
-#define ADD(str) (fits = AppendStr(argbuf, (str), sizeof(argbuf)) && fits)
-
-    argbuf[0] = 0;
-    ADD("start.sh");
-
-    if (IsChecked(GID_ACT_AUTO))    ADD(" --auto");
-    if (IsChecked(GID_ACT_UPDATE))  ADD(" --update");
-    if (IsChecked(GID_ACT_EXTRACT)) ADD(" --extract");
-    if (IsChecked(GID_ACT_MERGE))   ADD(" --merge");
-    if (IsChecked(GID_ACT_SORT))    ADD(" --sort");
-    if (IsChecked(GID_ACT_QUICK))   ADD(" --quick");
-    if (IsChecked(GID_ACT_STATUS))  ADD(" --status");
-    if (IsChecked(GID_ACT_DOCTOR))  ADD(" --doctor");
-    if (IsChecked(GID_REBUILD))     ADD(" --rebuild");
-    if (IsChecked(GID_SKIP_UPDATE)) ADD(" --skip-update");
-    if (IsChecked(GID_REFRESH_ART)) ADD(" --refresh-artwork");
-    if (IsChecked(GID_VERBOSE))     ADD(" --verbose");
-
-    /* Read the current text of the string gadgets */
-    {
-        struct StringInfo *si;
-        si = (struct StringInfo *)gad[GID_DEST_STR]->SpecialInfo;
-        CopyStr(destBuf, (char *)si->Buffer, sizeof(destBuf));
-        si = (struct StringInfo *)gad[GID_ART_STR]->SpecialInfo;
-        CopyStr(artBuf, (char *)si->Buffer, sizeof(artBuf));
-        si = (struct StringInfo *)gad[GID_DEMOART_STR]->SpecialInfo;
-        CopyStr(demoArtBuf, (char *)si->Buffer, sizeof(demoArtBuf));
-        si = (struct StringInfo *)gad[GID_SET_STR]->SpecialInfo;
-        CopyStr(setBuf, (char *)si->Buffer, sizeof(setBuf));
-    }
-
-    if (!IsSafeFieldText(destBuf) || !IsSafeFieldText(artBuf) ||
-        !IsSafeFieldText(demoArtBuf) || !IsSafeFieldText(setBuf)) {
-        AppendLog("ERROR: a text field contains a quote or one of  ` $ \\ * ; & | < > ( ) { } !");
-        AppendLog("Those would change the command run on the Pi. Nothing was run.");
-        return;
-    }
-
-    /* A typed-in --set name takes priority over the checkbox shortcuts */
-    if (setBuf[0]) {
-        ADD(" --set ");
-        ADD(setBuf);
-    } else if (IsChecked(GID_SET_ECS))      ADD(" --ecs");
-    else if (IsChecked(GID_SET_AGA))        ADD(" --aga");
-    else if (IsChecked(GID_SET_RTG))        ADD(" --rtg");
-    else if (IsChecked(GID_SET_ECSLACED))   ADD(" --ecs-laced");
-    else if (IsChecked(GID_SET_AGALACED))   ADD(" --aga-laced");
-
-    if (IsChecked(GID_FS_FFS)) ADD(" --ffs");
-    if (IsChecked(GID_FS_PFS)) ADD(" --pfs");
-
-    if (IsChecked(GID_NO_DETOX)) ADD(" --no-detox");
-    if (IsChecked(GID_DEBUG))    ADD(" --debug");
-
-    if (destBuf[0])    { ADD(" --dest \""); ADD(destBuf); ADD("\""); }
-    if (artBuf[0])     { ADD(" --art \""); ADD(artBuf); ADD("\""); }
-    if (demoArtBuf[0]) { ADD(" --demo-art \""); ADD(demoArtBuf); ADD("\""); }
-
-    cmd[0] = 0;
-    fits = AppendStr(cmd, PI_EXEC_PREFIX, sizeof(cmd)) && fits;
-    fits = AppendStr(cmd, argbuf, sizeof(cmd)) && fits;
-#undef ADD
-
-    if (!fits) {
-        AppendLog("ERROR: the command line is too long - shorten a text field.");
-        AppendLog("Nothing was run (a cut-off command would do something else).");
-        return;
-    }
-
-    AppendLog("--------------------------------------------------");
-    AppendLog(cmd);
-    AppendLog("--------------------------------------------------");
-
-    RunCommandCapture(cmd);
-
-    /* Status and Check set-up only report; there is nothing new to copy. */
-    if (IsChecked(GID_MERGE_AMIGA) && !IsChecked(GID_ACT_STATUS) && !IsChecked(GID_ACT_DOCTOR)) {
-        DoAmigaMerge();
-    }
-}
-
-/* ------------------------------------------------------------------ */
-/* Run a command, streaming its output into the log a line at a time.  */
-/* Uses the standard AmigaDOS PIPE: pattern: we open one end, the      */
-/* launched command's SYS_Output is the other end.                     */
-/* ------------------------------------------------------------------ */
-
-void RunCommandCapture(char *cmdline)
-{
-    BPTR readfh, writefh;
-    LONG rc;
-    char line[256];
-
-    readfh = Open("PIPE:A314GUI", MODE_NEWFILE);
-    if (!readfh) {
-        AppendLog("ERROR: could not open PIPE:A314GUI for reading");
-        return;
-    }
-
-    writefh = Open("PIPE:A314GUI", MODE_OLDFILE);
-    if (!writefh) {
-        AppendLog("ERROR: could not open PIPE:A314GUI for writing");
-        Close(readfh);
-        return;
-    }
-
-    {
-        /* A plain array rather than a C99 compound literal, so the SAS/C
-           build line in the header comment actually works. */
-        struct TagItem sysTags[3];
-        sysTags[0].ti_Tag = SYS_Output; sysTags[0].ti_Data = (ULONG)writefh;
-        sysTags[1].ti_Tag = SYS_Asynch; sysTags[1].ti_Data = TRUE;
-        sysTags[2].ti_Tag = TAG_END;    sysTags[2].ti_Data = 0;
-        rc = SystemTagList(cmdline, sysTags);
-    }
-
-    /* SYS_Asynch hands ownership of writefh to the child; don't close it
-       here. Read lines from our end until EOF (child closes its end). */
-    while (FGets(readfh, line, sizeof(line))) {
-        int len = strlen(line);
-        while (len > 0 && (line[len-1] == '\n' || line[len-1] == '\r')) line[--len] = 0;
-        AppendLog(line);
-
-        /* Let Intuition breathe so the window redraws as lines arrive */
-        WaitTOF();
-    }
-
-    Close(readfh);
-
-    if (rc < 0) {
-        AppendLog("ERROR: failed to launch command on the Pi.");
-        AppendLog("Check PI_EXEC_PREFIX at the top of this program's source.");
-    } else {
-        AppendLog("(command finished)");
-    }
-}
-
-/* ------------------------------------------------------------------ */
-/* GUI setup                                                            */
-/* ------------------------------------------------------------------ */
-
-struct Gadget *MakeCheckbox(struct NewGadget *ng, struct Gadget *prev, int id, char *label, int top)
-{
-    ng->ng_LeftEdge   = 10;
-    ng->ng_TopEdge    = top;
-    ng->ng_Width      = 140;
-    ng->ng_Height     = 14;
-    ng->ng_GadgetText = label;
-    ng->ng_GadgetID   = id;
-    ng->ng_Flags      = 0;
-    return CreateGadgetA(CHECKBOX_KIND, prev, ng, NULL);
-}
-
-struct Gadget *MakeString(struct NewGadget *ng, struct Gadget *prev, int id, char *label, int left, int top, int width)
-{
-    ng->ng_LeftEdge   = left;
-    ng->ng_TopEdge    = top;
-    ng->ng_Width      = width;
-    ng->ng_Height     = 14;
-    ng->ng_GadgetText = label;
-    ng->ng_GadgetID   = id;
-    ng->ng_Flags      = PLACETEXT_ABOVE;
-    return CreateGadgetA(STRING_KIND, prev, ng, NULL);
-}
-
-BOOL SetupGUI(void)
-{
-    struct NewGadget ng;
-    struct Gadget *prev;
-    int col1x = 10, col2x = 160, col3x = 310;
-    int y;
-
-    IntuitionBase = OpenLibrary("intuition.library", 37);
-    GfxBase       = OpenLibrary("graphics.library", 37);
-    GadToolsBase  = OpenLibrary("gadtools.library", 37);
-    AslBase       = OpenLibrary("asl.library", 37);
-    if (!IntuitionBase || !GfxBase || !GadToolsBase || !AslBase) return FALSE;
-
-    scr = LockPubScreen(NULL);
-    if (!scr) return FALSE;
-
-    vi = GetVisualInfo(scr, TAG_END);
-    if (!vi) return FALSE;
-
-    memset(&ng, 0, sizeof(ng));
-    ng.ng_VisualInfo = vi;
-    ng.ng_TextAttr   = scr->Font;
-
-    prev = CreateContext(&glist);
-
-    /* --- Column 1: action --- */
-    y = 20;
-    gad[GID_ACT_AUTO]    = prev = MakeCheckbox(&ng, prev, GID_ACT_AUTO,    "Auto (full run)", y); y += 18;
-    gad[GID_ACT_UPDATE]  = prev = MakeCheckbox(&ng, prev, GID_ACT_UPDATE,  "Update only", y);      y += 18;
-    gad[GID_ACT_EXTRACT] = prev = MakeCheckbox(&ng, prev, GID_ACT_EXTRACT, "Extract only", y);     y += 18;
-    gad[GID_ACT_MERGE]   = prev = MakeCheckbox(&ng, prev, GID_ACT_MERGE,   "Merge only", y);       y += 18;
-    gad[GID_ACT_SORT]    = prev = MakeCheckbox(&ng, prev, GID_ACT_SORT,    "Sort only", y);        y += 18;
-    gad[GID_ACT_QUICK]   = prev = MakeCheckbox(&ng, prev, GID_ACT_QUICK,   "Quick (new files)", y);  y += 18;
-    /* Read-only: what state everything is in, and what is wrong with the
-       set-up. Neither changes anything on the Pi. */
-    gad[GID_ACT_STATUS]  = prev = MakeCheckbox(&ng, prev, GID_ACT_STATUS,  "Status", y);            y += 18;
-    gad[GID_ACT_DOCTOR]  = prev = MakeCheckbox(&ng, prev, GID_ACT_DOCTOR,  "Check set-up", y);
-
-    /* --- Column 2: artwork set --- */
-    ng.ng_LeftEdge = col2x;
-    y = 20;
-    ng.ng_TopEdge = y; ng.ng_Width = 140; ng.ng_Height = 14;
-    ng.ng_GadgetText = "ECS";      ng.ng_GadgetID = GID_SET_ECS;
-    gad[GID_SET_ECS] = prev = CreateGadgetA(CHECKBOX_KIND, prev, &ng, NULL); y += 18;
-    ng.ng_TopEdge = y; ng.ng_GadgetText = "AGA"; ng.ng_GadgetID = GID_SET_AGA;
-    gad[GID_SET_AGA] = prev = CreateGadgetA(CHECKBOX_KIND, prev, &ng, NULL); y += 18;
-    ng.ng_TopEdge = y; ng.ng_GadgetText = "RTG"; ng.ng_GadgetID = GID_SET_RTG;
-    gad[GID_SET_RTG] = prev = CreateGadgetA(CHECKBOX_KIND, prev, &ng, NULL); y += 18;
-    /* The laced collections. These used to be "ECS-Lo"/"AGA-Lo" sending
-       --ecs-lo/--aga-lo, which start.sh has never accepted: plain ECS and
-       AGA already ARE the LoRes artwork. */
-    ng.ng_TopEdge = y; ng.ng_GadgetText = "ECS laced"; ng.ng_GadgetID = GID_SET_ECSLACED;
-    gad[GID_SET_ECSLACED] = prev = CreateGadgetA(CHECKBOX_KIND, prev, &ng, NULL); y += 18;
-    ng.ng_TopEdge = y; ng.ng_GadgetText = "AGA laced"; ng.ng_GadgetID = GID_SET_AGALACED;
-    gad[GID_SET_AGALACED] = prev = CreateGadgetA(CHECKBOX_KIND, prev, &ng, NULL); y += 18;
-    ng.ng_TopEdge = y; ng.ng_GadgetText = "Rebuild"; ng.ng_GadgetID = GID_REBUILD;
-    gad[GID_REBUILD] = prev = CreateGadgetA(CHECKBOX_KIND, prev, &ng, NULL); y += 18;
-    ng.ng_TopEdge = y; ng.ng_GadgetText = "Skip update"; ng.ng_GadgetID = GID_SKIP_UPDATE;
-    gad[GID_SKIP_UPDATE] = prev = CreateGadgetA(CHECKBOX_KIND, prev, &ng, NULL);
-
-    /* --- Column 3: filesystem + toggles --- */
-    ng.ng_LeftEdge = col3x;
-    y = 20;
-    ng.ng_TopEdge = y; ng.ng_GadgetText = "FFS"; ng.ng_GadgetID = GID_FS_FFS;
-    gad[GID_FS_FFS] = prev = CreateGadgetA(CHECKBOX_KIND, prev, &ng, NULL); y += 18;
-    ng.ng_TopEdge = y; ng.ng_GadgetText = "PFS (default)"; ng.ng_GadgetID = GID_FS_PFS;
-    gad[GID_FS_PFS] = prev = CreateGadgetA(CHECKBOX_KIND, prev, &ng, NULL); y += 26;
-    ng.ng_TopEdge = y; ng.ng_GadgetText = "No detox"; ng.ng_GadgetID = GID_NO_DETOX;
-    gad[GID_NO_DETOX] = prev = CreateGadgetA(CHECKBOX_KIND, prev, &ng, NULL); y += 18;
-    ng.ng_TopEdge = y; ng.ng_GadgetText = "Debug output"; ng.ng_GadgetID = GID_DEBUG;
-    gad[GID_DEBUG] = prev = CreateGadgetA(CHECKBOX_KIND, prev, &ng, NULL); y += 18;
-    ng.ng_TopEdge = y; ng.ng_GadgetText = "Merge with Amiga on completion"; ng.ng_GadgetID = GID_MERGE_AMIGA;
-    ng.ng_Width = 260;
-    gad[GID_MERGE_AMIGA] = prev = CreateGadgetA(CHECKBOX_KIND, prev, &ng, NULL);
-    ng.ng_Width = 140; y += 18;
-    ng.ng_TopEdge = y; ng.ng_GadgetText = "Refresh artwork"; ng.ng_GadgetID = GID_REFRESH_ART;
-    gad[GID_REFRESH_ART] = prev = CreateGadgetA(CHECKBOX_KIND, prev, &ng, NULL); y += 18;
-    ng.ng_TopEdge = y; ng.ng_GadgetText = "Verbose output"; ng.ng_GadgetID = GID_VERBOSE;
-    gad[GID_VERBOSE] = prev = CreateGadgetA(CHECKBOX_KIND, prev, &ng, NULL);
-
-    /* --- Text fields --- (below the third row of checkboxes) */
-    y = 176;
-    gad[GID_DEST_STR]    = prev = MakeString(&ng, prev, GID_DEST_STR,    "Dest path (--dest)",        col1x, y, 280); 
-    gad[GID_SET_STR]     = prev = MakeString(&ng, prev, GID_SET_STR,     "Custom set name (--set)",   col3x, y, 150);
-    y += 34;
-    gad[GID_ART_STR]      = prev = MakeString(&ng, prev, GID_ART_STR,     "Art order (--art)",         col1x, y, 280);
-    gad[GID_DEMOART_STR]  = prev = MakeString(&ng, prev, GID_DEMOART_STR, "Demo art order (--demo-art)", col3x, y, 150);
-
-    /* --- Execute / Quit buttons --- */
-    y += 34;
-    ng.ng_LeftEdge = col1x; ng.ng_TopEdge = y; ng.ng_Width = 100; ng.ng_Height = 20;
-    ng.ng_GadgetText = "Execute"; ng.ng_GadgetID = GID_EXECUTE; ng.ng_Flags = 0;
-    gad[GID_EXECUTE] = prev = CreateGadgetA(BUTTON_KIND, prev, &ng, NULL);
-
-    ng.ng_LeftEdge = col1x + 110; ng.ng_GadgetText = "Quit"; ng.ng_GadgetID = GID_QUIT;
-    gad[GID_QUIT] = prev = CreateGadgetA(BUTTON_KIND, prev, &ng, NULL);
-
-    /* --- Output log --- */
-    y += 30;
-    NewList(&logList);
-    ng.ng_LeftEdge = col1x; ng.ng_TopEdge = y; ng.ng_Width = WIN_WIDTH - 40; ng.ng_Height = WIN_HEIGHT - y - 20;
-    ng.ng_GadgetText = "Output"; ng.ng_GadgetID = GID_LOG_LIST; ng.ng_Flags = PLACETEXT_ABOVE;
-    {
-        /* CreateGadgetA takes a POINTER to a tag array. This used to pass the
-           tags inline, as if it were the varargs CreateGadget(), so the first
-           tag value was read as the tag-list address - on a real Amiga the
-           output list either never appeared or took the machine down. */
-        struct TagItem lvTags[3];
-        lvTags[0].ti_Tag = GTLV_Labels;       lvTags[0].ti_Data = (ULONG)&logList;
-        lvTags[1].ti_Tag = GTLV_ShowSelected; lvTags[1].ti_Data = 0;
-        lvTags[2].ti_Tag = TAG_END;           lvTags[2].ti_Data = 0;
-        gad[GID_LOG_LIST] = prev = CreateGadgetA(LISTVIEW_KIND, prev, &ng, lvTags);
-    }
-
-    if (!prev) return FALSE;
-
-    win = OpenWindowTags(NULL,
-        WA_Left, 40, WA_Top, 20,
-        WA_Width, WIN_WIDTH, WA_Height, WIN_HEIGHT,
-        WA_Title, (ULONG)"A314 Retroplay Control",
-        WA_Gadgets, (ULONG)glist,
-        WA_CloseGadget, TRUE, WA_DepthGadget, TRUE, WA_DragBar, TRUE,
-        WA_IDCMP, IDCMP_GADGETUP | IDCMP_CLOSEWINDOW | IDCMP_REFRESHWINDOW,
-        WA_PubScreen, (ULONG)scr,
-        /* On a screen smaller than the window (a 640x256 PAL Workbench),
-           Intuition moves and shrinks it to fit instead of refusing to open
-           it - the log list at the bottom is what gets cut short. */
-        WA_AutoAdjust, TRUE,
-        TAG_END);
-
-    if (!win) return FALSE;
-
-    GT_RefreshWindow(win, NULL);
-
-    /* Default selections */
-    SetChecked(GID_ACT_QUICK, TRUE);
-    SetChecked(GID_FS_PFS, TRUE);
-
-    LoadConfig();
-
     return TRUE;
 }
 
-void CleanupGUI(void)
+/* Appends a number (no printf: SAS/C 6 has no snprintf). */
+BOOL AppendNum(char *dst, long n, int dstSize)
 {
-    struct Node *n;
-    if (win) CloseWindow(win);
-    if (glist) FreeGadgets(glist);
-    if (vi) FreeVisualInfo(vi);
-    if (scr) UnlockPubScreen(NULL, scr);
-    while ((n = (struct Node *)RemHead(&logList))) {
-        FreeVec(n->ln_Name);
-        FreeVec(n);
-    }
-    if (AslBase) CloseLibrary(AslBase);
-    if (GadToolsBase) CloseLibrary(GadToolsBase);
-    if (GfxBase) CloseLibrary(GfxBase);
-    if (IntuitionBase) CloseLibrary(IntuitionBase);
+    char tmp[16];
+    int i = 15;
+    BOOL neg = n < 0 ? TRUE : FALSE;
+    unsigned long u = neg ? (unsigned long)(-n) : (unsigned long)n;
+    tmp[i] = 0;
+    do { tmp[--i] = (char)('0' + (int)(u % 10)); u /= 10; } while (u && i > 1);
+    if (neg) tmp[--i] = '-';
+    return AppendStr(dst, tmp + i, dstSize);
 }
 
-int main(void)
+/* Reads a whole number; FALSE when s is not one (empty, or other text). */
+BOOL ParseLong(const char *s, long *out)
 {
-    struct IntuiMessage *imsg;
-    BOOL done = FALSE;
+    long v = 0;
+    BOOL neg = FALSE, any = FALSE;
+    while (*s == ' ') s++;
+    if (*s == '-') { neg = TRUE; s++; }
+    while (*s >= '0' && *s <= '9') { v = v * 10 + (*s - '0'); s++; any = TRUE; }
+    while (*s == ' ') s++;
+    if (!any || *s) return FALSE;
+    *out = neg ? -v : v;
+    return TRUE;
+}
 
-    if (!SetupGUI()) {
-        CleanupGUI();
-        return 20;
+/* ================================================================== */
+/* Choices offered on the pages                                        */
+/* ================================================================== */
+
+/* ================================================================== */
+/* Choices offered on the pages                                        */
+static const char *const vVariants[] = { "aga", "ecs", "rtg", "aga-laced", "ecs-laced", NULL };
+static const char *const lVariants[] = { "AGA", "ECS", "RTG", "AGA laced", "ECS laced", NULL };
+static const char *const vMirror[] = { "HD_Loaders/Games", "JST/Games", "WHDLoad/Magazines",
+                                       "WHDLoad/Demos", "WHDLoad/Games",
+                                       "WHDLoad/Games/Beta & Unreleased", NULL };
+static const char *const lMirror[] = { "HD Loaders", "JST", "Magazines", "Demos", "Games",
+                                       "Betas", NULL };
+static const char *const vFs[] = { "pfs", "ffs", NULL };
+static const char *const lFs[] = { "PFS - long names (107)",
+                                   "FFS - short names (30)", NULL };
+static const char *const vOther[] = { "primary", "fallback", "no", NULL };
+static const char *const lOther[] = { "First, before the packs", "Last, after the packs", "Not now", NULL };
+static const char *const vArtSync[] = { "auto", "ask", "no", NULL };
+static const char *const lArtSync[] = { "Automatically",
+                                        "Only packs I don't have yet",
+                                        "Never", NULL };
+static const char *const vOrder[] = { "Screens,Covers,Titles", "Screens,Titles,Covers",
+                                      "Covers,Screens,Titles", "Covers,Titles,Screens",
+                                      "Titles,Screens,Covers", "Titles,Covers,Screens", NULL };
+static const char *const lOrder[] = { "Screens, Covers, Titles", "Screens, Titles, Covers",
+                                      "Covers, Screens, Titles", "Covers, Titles, Screens",
+                                      "Titles, Screens, Covers", "Titles, Covers, Screens", NULL };
+static const char *const vLocal[] = { "ask", "keep-local", "backup-and-replace", "fail", NULL };
+static const char *const lLocal[] = { "Ask (or keep mine)", "Keep mine",
+                                      "Back mine up, then replace it", "Stop the run", NULL };
+static const char *const vFail[] = { "warn-and-continue", "fail", NULL };
+static const char *const lFail[] = { "Carry on with what I have", "Stop the run", NULL };
+static const char *const vVerify[] = { "auto", "yes", "no", NULL };
+static const char *const lVerify[] = { "Up to 100 files at once", "Always", "Never", NULL };
+static const char *const vNice[] = { "auto", "no", NULL };
+static const char *const lNice[] = { "When nobody is watching", "Never", NULL };
+static const char *const vInstall[] = { "auto", "yes", "no", NULL };
+static const char *const lInstall[] = { "On a Pi, by itself", "Always, by itself", "Never, only tell me", NULL };
+/* ================================================================== */
+/* The settings in retroplay.conf this window manages                  */
+/* ================================================================== */
+enum { K_BOOL, K_CHOICE, K_NUM, K_TEXT, K_LIST, K_DERIVED };
+enum { PG_NONE = -1, PG_COLL = 3, PG_ART = 4, PG_DL = 5, PG_SRV = 6, PG_SYS = 7 };   /* = P_COLL and so on, below */
+#define SF_AUTOZERO 1     /* K_NUM: 0 on the slider is "auto" in the file */
+#define SF_EMPTYDEF 2     /* K_TEXT: left empty means the default (written out) */
+#define SF_DRAWER   4     /* K_TEXT: with a button that lets you pick a drawer */
+
+struct Widget;
+struct Setting {
+    const char *key;
+    int page;
+    int kind;
+    const char *label;
+    const char *help;
+    const char *def;                 /* the built-in default (lib.sh) */
+    const char *const *values;       /* K_CHOICE values / K_LIST tokens */
+    const char *const *labels;       /* what the window shows for them */
+    long min, max, scale;            /* K_NUM: slider range; file = slider x scale */
+    const char *fmt;                 /* K_NUM: slider text */
+    const char *sep;                 /* K_LIST: written between tokens */
+    int flags;
+    /* filled in at run time */
+    struct Widget *obj;
+    struct Widget *box[MAX_LIST];
+    char raw[RAW_SIZE];              /* the value as it is in the file now */
+    long init;                       /* the widget state that value shows as */
+    int nvalues;
+    const char *cyc[MAX_CHOICE + 2];
+    char keepLabel[48];
+    char newRaw[RAW_SIZE];           /* used while saving */
+    BOOL dirty, written;             /* used while saving */
+};
+
+static struct Setting settings[] = {
+    /* -------- Collections -------- */
+    { "VARIANTS", PG_COLL, K_LIST, "Collections to build",
+      "Each one is a complete collection of its own on the Pi's\ndrive. The artwork packs they need are fetched to match.\n(VARIANTS)",
+      "aga ecs rtg aga-laced ecs-laced", vVariants, lVariants, 0, 0, 0, NULL, " ", 0 },
+    { "FILESYSTEM", PG_COLL, K_CHOICE, "Amiga filesystem",
+      "The filename limits to keep to. With PFS, the\ndrive in \"Copy into\" is checked for long names, and made\nready for them if you agree. (FILESYSTEM)",
+      "pfs", vFs, lFs, 0, 0, 0, NULL, NULL, 0 },
+    { "AMIGA_NAMES", PG_COLL, K_BOOL, "Make names Amiga-safe",
+      "At the end of a run: accented letters lose their accents,\n# ? and \\ become _. - and + are kept. (AMIGA_NAMES)",
+      "yes", NULL, NULL, 0, 0, 0, NULL, NULL, 0 },
+    { "USE_DETOX", PG_COLL, K_BOOL, "Clean names with detox",
+      "Run detox over the names before sorting. (USE_DETOX)",
+      "no", NULL, NULL, 0, 0, 0, NULL, NULL, 0 },
+    { "KEEP_NEW_BATCHES", PG_COLL, K_NUM, "New-game folders kept",
+      "How many dated folders of new games to keep in\nbuild/new_<variant>/. (KEEP_NEW_BATCHES)",
+      "14", NULL, NULL, 1, 60, 1, "%ld", NULL, 0 },
+    { "OUTPUT_ROOT", PG_COLL, K_TEXT, "Build on (Pi folder)",
+      "Where build/ goes on the Pi - \".\" is the whdsync folder,\nor e.g. /mnt/ssd/retroplay for a USB drive. (OUTPUT_ROOT)",
+      ".", NULL, NULL, 0, 0, 0, NULL, NULL, SF_EMPTYDEF },
+    { "MIRROR_DIRS", PG_COLL, K_LIST, "Get from the server",
+      "Which Retroplay folders are mirrored. (MIRROR_DIRS)",
+      "HD_Loaders/Games, JST/Games, WHDLoad/Magazines, WHDLoad/Demos, WHDLoad/Games",
+      vMirror, lMirror, 0, 0, 0, NULL, ", ", 0 },
+    { "ARTWORK_PACKS", PG_NONE, K_DERIVED, NULL, NULL,
+      "AGA ECS RTG AGA_Laced ECS_Laced", NULL, NULL, 0, 0, 0, NULL, " ", 0 },
+    /* -------- Artwork -------- */
+    { "ARTWORK_OTHER_DIR", PG_ART, K_TEXT, "Other artwork folder",
+      "Pictures of your own: a drawer on the Pi's drive with one\nfor each game in it, or laid out like a pack. Empty: none.\n(ARTWORK_OTHER_DIR)",
+      "", NULL, NULL, 0, 0, 0, NULL, NULL, SF_DRAWER },
+    { "ARTWORK_OTHER_USE", PG_ART, K_CHOICE, "Use other artwork",
+      "First: your picture is used wherever you have one.\nLast: only for games that no pack has a picture of.\n(ARTWORK_OTHER_USE)",
+      "fallback", vOther, lOther, 0, 0, 0, NULL, NULL, 0 },
+    { "ARTWORK_SYNC", PG_ART, K_CHOICE, "Update artwork packs",
+      "When a run fetches newer artwork packs. Missing packs\nare always fetched. (ARTWORK_SYNC)",
+      "auto", vArtSync, lArtSync, 0, 0, 0, NULL, NULL, 0 },
+    { "ARTWORK_CHECK_INTERVAL_HOURS", PG_ART, K_NUM, "Look for new packs every",
+      "How long to wait before asking the server for newer\npacks again. (ARTWORK_CHECK_INTERVAL_HOURS)",
+      "24", NULL, NULL, 1, 168, 1, "%ld hours", NULL, 0 },
+    { "ART_ORDER", PG_ART, K_CHOICE, "Artwork order: games",
+      "Which picture iGame shows first. (ART_ORDER)",
+      "Screens,Covers,Titles", vOrder, lOrder, 0, 0, 0, NULL, NULL, 0 },
+    { "ART_ORDER_RTG", PG_ART, K_CHOICE, "Artwork order: RTG",
+      "The order for the RTG collection. (ART_ORDER_RTG)",
+      "Covers,Screens,Titles", vOrder, lOrder, 0, 0, 0, NULL, NULL, 0 },
+    { "DEMO_ART_ORDER", PG_ART, K_CHOICE, "Artwork order: demos",
+      "Which picture iGame shows first for demos. (DEMO_ART_ORDER)",
+      "Titles,Screens,Covers", vOrder, lOrder, 0, 0, 0, NULL, NULL, 0 },
+    { "ARTWORK_LOCAL_CHANGE_POLICY", PG_ART, K_CHOICE, "A pack I changed myself",
+      "What an artwork update does with a pack of your own.\n(ARTWORK_LOCAL_CHANGE_POLICY)",
+      "ask", vLocal, lLocal, 0, 0, 0, NULL, NULL, 0 },
+    { "GAPFILL_DAYS", PG_ART, K_NUM, "Fill gaps at least every",
+      "Games without a picture are looked at again this often,\neven when nothing else is new. (GAPFILL_DAYS)",
+      "7", NULL, NULL, 1, 60, 1, "%ld days", NULL, 0 },
+    { "ARTWORK_FETCH", PG_ART, K_BOOL, "Search for missing art",
+      "Ask the command below for pictures no pack has.\n(ARTWORK_FETCH)",
+      "no", NULL, NULL, 0, 0, 0, NULL, NULL, 0 },
+    { "ARTWORK_FETCH_COMMAND", PG_ART, K_TEXT, "Search command (Pi)",
+      "Called as: <command> \"<game>\" \"<output image>\".\n(ARTWORK_FETCH_COMMAND)",
+      "", NULL, NULL, 0, 0, 0, NULL, NULL, 0 },
+    { "ARTWORK_FETCH_LIMIT", PG_ART, K_NUM, "Searches per run",
+      "The most pictures to search for in one run.\n(ARTWORK_FETCH_LIMIT)",
+      "25", NULL, NULL, 1, 200, 1, "%ld", NULL, 0 },
+    /* -------- Downloads -------- */
+    { "ARTWORK_FAILURE_POLICY", PG_DL, K_CHOICE, "If an update fails",
+      "What to do when newer artwork can't be fetched.\n(ARTWORK_FAILURE_POLICY)",
+      "warn-and-continue", vFail, lFail, 0, 0, 0, NULL, NULL, 0 },
+    { "ARTWORK_KEEP_BACKUPS", PG_DL, K_NUM, "Previous packs kept",
+      "For --artwork-rollback. (ARTWORK_KEEP_BACKUPS)",
+      "2", NULL, NULL, 0, 10, 1, "%ld", NULL, 0 },
+    { "ARTWORK_TIMEOUT", PG_DL, K_NUM, "Time limit per pack",
+      "0 = no limit. (ARTWORK_TIMEOUT)",
+      "3600", NULL, NULL, 0, 240, 60, "%ld min", NULL, 0 },
+    { "VERIFY_DOWNLOADS", PG_DL, K_CHOICE, "Test new downloads",
+      "A damaged download is fetched again in the same run.\n(VERIFY_DOWNLOADS)",
+      "auto", vVerify, lVerify, 0, 0, 0, NULL, NULL, 0 },
+    { "MAX_EXTRACT_ATTEMPTS", PG_DL, K_NUM, "Tries for a bad archive",
+      "After this many failures an archive is set aside.\nTools can retry it. (MAX_EXTRACT_ATTEMPTS)",
+      "3", NULL, NULL, 1, 10, 1, "%ld", NULL, 0 },
+    { "OLD_ARCHIVE_DAYS", PG_DL, K_NUM, "Keep replaced files for",
+      "A game file that was replaced by a newer one is kept\nthis long, just in case. (OLD_ARCHIVE_DAYS)",
+      "30", NULL, NULL, 1, 365, 1, "%ld days", NULL, 0 },
+    { "MIN_FREE_MB", PG_DL, K_NUM, "Always leave free",
+      "A run stops before the Pi's drive has less than this\nmuch room left. (MIN_FREE_MB)",
+      "1024", NULL, NULL, 0, 100, 1024, "%ld GB", NULL, 0 },
+    { "SPACE_FACTOR", PG_DL, K_NUM, "Room for each archive",
+      "The space an unpacked game needs, as a multiple of its\narchive. (SPACE_FACTOR)",
+      "3", NULL, NULL, 1, 10, 1, "%ld x", NULL, 0 },
+    /* -------- Server -------- */
+    { "DOWNLOAD_HOSTS", PG_SRV, K_TEXT, "Server addresses",
+      "The download server's addresses, in the order to try them,\nwith a comma between. Empty = the usual two.\n(DOWNLOAD_HOSTS)",
+      "ftp2.grandis.nu, ftp.grandis.nu", NULL, NULL, 0, 0, 0, NULL, NULL, SF_EMPTYDEF },
+    { "DOWNLOAD_PATH", PG_SRV, K_TEXT, "Folder on the server",
+      "Where the packs are on the server. Empty = the usual one.\n(DOWNLOAD_PATH)",
+      "Retroplay WHDLoad Packs", NULL, NULL, 0, 0, 0, NULL, NULL, SF_EMPTYDEF },
+    { "DOWNLOAD_RETRIES", PG_SRV, K_NUM, "Download attempts",
+      "How many times to try a download that fails.\nA ban is never retried. (DOWNLOAD_RETRIES)",
+      "3", NULL, NULL, 1, 10, 1, "%ld", NULL, 0 },
+    { "DOWNLOAD_TIMEOUT", PG_SRV, K_NUM, "Give up when silent for",
+      "Seconds with nothing arriving. A download that keeps\nmoving is never cut short. (DOWNLOAD_TIMEOUT)",
+      "60", NULL, NULL, 10, 600, 1, "%ld s", NULL, 0 },
+    { "DOWNLOAD_PAUSE", PG_SRV, K_NUM, "Pause between files",
+      "Seconds to wait after each file. Kinder to the server\non a very long first download. (DOWNLOAD_PAUSE)",
+      "0", NULL, NULL, 0, 30, 1, "%ld s", NULL, 0 },
+    /* -------- System -------- */
+    { "JOBS", PG_SYS, K_NUM, "Jobs at once (0 = auto)",
+      "How many things the Pi does at once. (JOBS)",
+      "auto", NULL, NULL, 0, 16, 1, "%ld", NULL, SF_AUTOZERO },
+    { "NICE", PG_SYS, K_CHOICE, "Run gently",
+      "Lower priority, so the Pi stays usable. (NICE)",
+      "auto", vNice, lNice, 0, 0, 0, NULL, NULL, 0 },
+    { "RUN_LOG", PG_SYS, K_BOOL, "Keep logs/last_run.log",
+      "A copy of a run started at the Pi's own terminal. What this\nwindow runs is on the Output page. (RUN_LOG)",
+      "yes", NULL, NULL, 0, 0, 0, NULL, NULL, 0 },
+    { "STATE_BACKUP", PG_SYS, K_BOOL, "Back up the queue",
+      "Save the list of waiting archives before each run.\n(STATE_BACKUP)",
+      "no", NULL, NULL, 0, 0, 0, NULL, NULL, 0 },
+    { "AUTO_INSTALL", PG_SYS, K_CHOICE, "Install what is missing",
+      "Before a run, let the Pi install any tool it needs and\ndoes not have. It never waits for a password.\n(AUTO_INSTALL)",
+      "auto", vInstall, lInstall, 0, 0, 0, NULL, NULL, 0 },
+    { "UPDATE_CHECK", PG_SYS, K_BOOL, "Tell me of new releases",
+      "Reads one version number from GitHub. It never\ndownloads anything. (UPDATE_CHECK)",
+      "yes", NULL, NULL, 0, 0, 0, NULL, NULL, 0 },
+    { "NTFY_TOPIC", PG_SYS, K_TEXT, "ntfy topic",
+      "Notifications through ntfy.sh when a run fails. (NTFY_TOPIC)",
+      "", NULL, NULL, 0, 0, 0, NULL, NULL, 0 },
+    { "NOTIFY_EMAIL", PG_SYS, K_TEXT, "E-mail address",
+      "Needs a working 'mail' command on the Pi. (NOTIFY_EMAIL)",
+      "", NULL, NULL, 0, 0, 0, NULL, NULL, 0 },
+    { "NOTIFY_ON_SUCCESS", PG_SYS, K_BOOL, "Notify me of success too",
+      "Send a notification when a run works, not only when\nit fails. (NOTIFY_ON_SUCCESS)",
+      "no", NULL, NULL, 0, 0, 0, NULL, NULL, 0 },
+    { NULL, 0, 0, NULL, NULL, NULL, NULL, NULL, 0, 0, 0, NULL, NULL, 0 }
+};
+
+/* The window's own choices                                            */
+/* ================================================================== */
+static const char *const simpleEntries[] = { "All of them", "RTG", "AGA", "ECS", NULL };
+static const char *const simpleScripts[] = { "all.sh", "rtg.sh", "aga.sh", "ecs.sh" };
+static const char *const simpleSuffix[]  = { NULL, "rtg", "aga", "ecs" };
+
+enum { T_SYNC, T_PLAN, T_PREVIEW, T_REBUILD, T_UPDATE, T_EXTRACT, T_MERGE, T_SORT };
+static const char *const taskEntries[] = {
+    "Update and build", "Show what a run would do", "Build just the new games",
+    "Rebuild from the downloads", "Download only", "Extract only",
+    "Artwork only", "Sort and check names only", NULL };
+
+#define TB(t) (1L << (t))
+#define M_BUILDS (TB(T_SYNC) | TB(T_PLAN) | TB(T_PREVIEW) | TB(T_REBUILD))
+#define M_ALL    0xFFL
+
+static const char *const variantEntries[] = { "As in settings", "AGA", "ECS", "RTG",
+                                              "AGA laced", "ECS laced", NULL };
+static const char *const variantSuffix[]  = { NULL, "aga", "ecs", "rtg", "aga_laced", "ecs_laced" };
+static const char *const fsEntries[]    = { "As in settings", "PFS", "FFS", NULL };
+static const char *const detoxEntries[] = { "As in settings", "Use detox", "Don't use detox", NULL };
+static const char *const orderEntries[] = { "As in settings", "Screens, Covers, Titles",
+                                            "Screens, Titles, Covers", "Covers, Screens, Titles",
+                                            "Covers, Titles, Screens", "Titles, Screens, Covers",
+                                            "Titles, Covers, Screens", NULL };
+static const char *const copyVariantEntries[] = { "AGA", "ECS", "RTG", "AGA laced", "ECS laced", NULL };
+static const char *const copyVariantSuffix[]  = { "aga", "ecs", "rtg", "aga_laced", "ecs_laced" };
+/* The folders sort.sh makes inside WHDLoad. The first four are on the Build
+   page too, being the ones most often left out. */
+#define N_DIRS 9
+static const char *const dirNames[N_DIRS] = {
+    "Languages", "AGA", "CD32", "CDTV", "NTSC", "MT32", "Games", "Demos", "Magazines" };
+static const char *const dirHelp[N_DIRS] = {
+    "Copy WHDLoad/Languages: the games in other languages\nthan English. Nothing already copied is deleted.",
+    "Copy WHDLoad/AGA: games that need an A1200, A4000 or\nCD32. Nothing already copied is deleted.",
+    "Copy WHDLoad/CD32: the CD32 versions of games.\nNothing already copied is deleted.",
+    "Copy WHDLoad/CDTV: the CDTV versions of games.\nNothing already copied is deleted.",
+    "Copy WHDLoad/NTSC: games for American Amigas.\nNothing already copied is deleted.",
+    "Copy WHDLoad/MT32: games for a Roland MT-32.\nNothing already copied is deleted.",
+    "Copy WHDLoad/Games: all the other games.",
+    "Copy WHDLoad/Demos.",
+    "Copy WHDLoad/Magazines." };
+static const char *const copyModeEntries[] = { "The latest new games only",
+                                               "Everything new or changed", NULL };
+
+/* One-off options on the Task page: which tasks each applies to. */
+enum { O_SKIPUPDATE, O_CLEAN, O_FORCE, O_REFRESH, O_ONLYMISSING, O_NONAMES,
+       O_SKIPCHK, O_SKIPVSORT, O_DEBUG, O_COUNT };
+static const char *const optLabels[O_COUNT] = {
+    "Don't download", "Rebuild from scratch", "Fill artwork gaps",
+    "Rewrite all artwork", "Only games with no artwork", "Skip Amiga-safe names",
+    "Skip the filename check", "Skip the variant sort", "Debug output" };
+static const char *const optHelp[O_COUNT] = {
+    "Process what is already downloaded. (--skip-update)",
+    "Check for updates, then build again from nothing. (--clean)",
+    "Also fill artwork gaps when nothing else is new. (--force)",
+    "Write artwork for every game, not only the gaps.\n(--refresh-artwork)",
+    "Leave existing artwork alone. (--only-missing)",
+    "Skip the names clean-up at the end, this run only.\n(--no-amiga-names)",
+    "Skip the Amiga filename check. (--skipchk)",
+    "Don't move games into CD32/AGA/NTSC/language folders.\n(--skip-variant-sort)",
+    "Print everything, including each stage's own detail.\n(--debug)" };
+static const long optMask[O_COUNT] = {
+    TB(T_SYNC) | TB(T_PLAN) | TB(T_PREVIEW),
+    TB(T_SYNC),
+    M_BUILDS,
+    TB(T_SYNC) | TB(T_PREVIEW) | TB(T_REBUILD) | TB(T_MERGE),
+    TB(T_MERGE),
+    M_BUILDS,
+    TB(T_SORT),
+    TB(T_SORT),
+    M_ALL };
+#define MASK_VARIANT  (M_BUILDS | TB(T_MERGE))
+#define MASK_FS       (M_BUILDS | TB(T_SORT))
+#define MASK_DETOX    (TB(T_SYNC) | TB(T_PREVIEW) | TB(T_REBUILD) | TB(T_SORT))
+#define MASK_ART      (M_BUILDS | TB(T_MERGE))
+#define MASK_JOBS     (M_ALL & ~TB(T_UPDATE))
+#define MASK_DEST     (M_BUILDS | TB(T_EXTRACT) | TB(T_MERGE) | TB(T_SORT))
+#define MASK_COPY     (TB(T_SYNC) | TB(T_PREVIEW) | TB(T_REBUILD))
+
+/* ================================================================== */
+
+/* ================================================================== */
+/* AmigaDOS, from 1.3 up                                               */
+/* 1.3 has no FGets, FPuts, SetFileDate, AllocVec or message port       */
+/* calls, so these small stand-ins are used on every version.          */
+/* ================================================================== */
+static struct MsgPort *MakePort(void)
+{
+    struct MsgPort *p;
+    BYTE sig = AllocSignal(-1);
+    if (sig == -1) return NULL;
+    p = (struct MsgPort *)AllocMem(sizeof *p, MEMF_PUBLIC | MEMF_CLEAR);
+    if (!p) { FreeSignal(sig); return NULL; }
+    p->mp_Node.ln_Type = NT_MSGPORT;
+    p->mp_Flags = PA_SIGNAL;
+    p->mp_SigBit = (UBYTE)sig;
+    p->mp_SigTask = FindTask(NULL);
+    p->mp_MsgList.lh_Head = (struct Node *)&p->mp_MsgList.lh_Tail;
+    p->mp_MsgList.lh_Tail = NULL;
+    p->mp_MsgList.lh_TailPred = (struct Node *)&p->mp_MsgList.lh_Head;
+    return p;
+}
+
+static void FreePort(struct MsgPort *p)
+{
+    if (!p) return;
+    FreeSignal(p->mp_SigBit);
+    FreeMem(p, sizeof *p);
+}
+
+/* Close() only says whether it worked since 2.0. */
+static BOOL CloseOK(BPTR fh)
+{
+    LONG ok = Close(fh);
+    return (!v36 || ok) ? TRUE : FALSE;
+}
+
+/* Reads lines through a buffer. One file at a time, except that saving the
+   settings reads one while it writes another. */
+struct Reader { BPTR fh; int at, have; char buf[512]; };
+static struct Reader reader;
+
+static BOOL OpenLines(const char *name)
+{
+    reader.fh = Open((STRPTR)name, MODE_OLDFILE);
+    reader.at = reader.have = 0;
+    return reader.fh ? TRUE : FALSE;
+}
+
+static void CloseLines(void) { if (reader.fh) Close(reader.fh); reader.fh = 0; }
+
+/* The next line with its newline, or as much of it as fits. NULL at the end. */
+static char *GetLine(char *out, int size)
+{
+    int n = 0;
+    while (n < size - 1) {
+        if (reader.at >= reader.have) {
+            reader.have = (int)Read(reader.fh, reader.buf, sizeof reader.buf);
+            reader.at = 0;
+            if (reader.have <= 0) { reader.have = 0; break; }
+        }
+        out[n] = reader.buf[reader.at++];
+        if (out[n++] == '\n') break;
+    }
+    out[n] = 0;
+    return n ? out : NULL;
+}
+
+/* TRUE when it was all written */
+static BOOL PutText(BPTR fh, const char *s)
+{
+    LONG n = (LONG)strlen(s);
+    return Write(fh, (APTR)s, n) == n ? TRUE : FALSE;
+}
+
+/* Sets a file's date. Before 2.0 the filing system has to be asked by hand. */
+static void DateFile(const char *path, struct DateStamp *ds)
+{
+    struct StandardPacket *sp;
+    struct MsgPort *port, *handler;
+    UBYTE *b;
+    int n = (int)strlen(path), i;
+    if (v36) { SetFileDate((STRPTR)path, ds); return; }
+    handler = (struct MsgPort *)DeviceProc((STRPTR)path);
+    if (!handler || n > 254 || (port = MakePort()) == NULL) return;
+    sp = (struct StandardPacket *)AllocMem(sizeof *sp + 256, MEMF_PUBLIC | MEMF_CLEAR);
+    if (sp) {
+        b = (UBYTE *)(((ULONG)(sp + 1) + 3) & ~3UL);
+        b[0] = (UBYTE)n;
+        for (i = 0; i < n && i < 250; i++) b[i + 1] = (UBYTE)path[i];
+        sp->sp_Msg.mn_Node.ln_Name = (char *)&sp->sp_Pkt;
+        sp->sp_Pkt.dp_Link = &sp->sp_Msg;
+        sp->sp_Pkt.dp_Port = port;
+        sp->sp_Pkt.dp_Type = ACTION_SET_DATE;
+        sp->sp_Pkt.dp_Arg2 = IoErr();              /* the lock DeviceProc left */
+        sp->sp_Pkt.dp_Arg3 = MKBADDR(b);
+        sp->sp_Pkt.dp_Arg4 = (LONG)ds;
+        PutMsg(handler, &sp->sp_Msg);
+        WaitPort(port);
+        GetMsg(port);
+        FreeMem(sp, sizeof *sp + 256);
+    }
+    FreePort(port);
+}
+
+/* Is what stands before the colon there: a drive, a disk or an assign? Asked
+   of the list DOS keeps, because Lock() would put up "Please insert volume".
+   A path without one is in the current drawer, which always is. */
+static BOOL NameThere(const char *path)
+{
+    struct RootNode *root = (struct RootNode *)((struct DosLibrary *)DOSBase)->dl_Root;
+    struct DeviceList *d;
+    BOOL found = FALSE;
+    int n = 0, i;
+    while (path[n] && path[n] != ':') n++;
+    if (!path[n] || n == 0 || !root || (n == 7 && !strncmp(path, "PROGDIR", 7))) return TRUE;
+    Forbid();
+    d = (struct DeviceList *)BADDR(((struct DosInfo *)BADDR(root->rn_Info))->di_DevInfo);
+    while (d && !found) {
+        const UBYTE *b = (const UBYTE *)BADDR(d->dl_Name);
+        if (b && b[0] == n) {
+            for (i = 0; i < n; i++) {
+                int x = b[i + 1], y = (UBYTE)path[i];
+                if (x >= 'a' && x <= 'z') x -= 32;
+                if (y >= 'a' && y <= 'z') y -= 32;
+                if (x != y) break;
+            }
+            if (i == n) found = TRUE;
+        }
+        d = (struct DeviceList *)BADDR(d->dl_Next);
+    }
+    Permit();
+    return found;
+}
+
+static BOOL Exists(const char *path)
+{
+    BPTR lock;
+    if (!NameThere(path)) return FALSE;
+    lock = Lock((STRPTR)path, ACCESS_READ);
+    if (lock) UnLock(lock);
+    return lock ? TRUE : FALSE;
+}
+
+static void SetPaths(void)
+{
+    const char *d = v36 ? "PROGDIR:" : "";
+    CopyStr(fPrefs, d, sizeof fPrefs);     AppendStr(fPrefs, N_PREFS, sizeof fPrefs);
+    CopyStr(fCopyLog, d, sizeof fCopyLog); AppendStr(fCopyLog, N_COPYLOG, sizeof fCopyLog);
+    CopyStr(fOutput, d, sizeof fOutput);   AppendStr(fOutput, N_OUTPUT, sizeof fOutput);
+}
+
+/* ================================================================== */
+/* The controls                                                        */
+/* Every control in the window is one struct Widget, drawn and clicked  */
+/* by the code below. Nothing outside this section draws anything.     */
+/* ================================================================== */
+enum { P_BUILD, P_TASK, P_RUN, P_COLL, P_ART, P_DL, P_SERVER, P_SYS, P_COPY,
+       P_TOOLS, P_SETUP, P_OUT, P_HELP, P_COUNT };
+#define PB(p)      (1L << (p))
+#define PB_BAR     (1L << 30)          /* the row of buttons at the bottom */
+
+enum { W_NOTE, W_CHECK, W_CHOICE, W_NUM, W_STR, W_BIG, W_BUTTON, W_PANEL, W_PREVIEW, W_VIEW };
+#define WF_OFF     1                   /* greyed out */
+#define WF_DRAWER  2                   /* W_STR with a drawer button */
+#define WF_GROUP   4                   /* W_CHECK in a grid beside a label */
+#define WF_WIDE    8                   /* W_CHECK in a grid over the full width */
+#define WF_LEAD    16                  /* first of its group: draws the label */
+
+struct Widget {
+    short type, flags;
+    short cols, rows;                  /* how many share a row; rows it is high */
+    long pages;
+    const char *label, *help;
+    const char *group;                 /* WF_LEAD: the label of the whole group */
+    const char *const *items;          /* W_CHOICE */
+    long val, min, max;
+    const char *fmt;                   /* W_NUM: text with one %ld */
+    char *buf;                         /* W_STR */
+    int size;
+    int cur, off;                      /* W_STR: cursor, first character shown */
+    int id;                            /* what a button does */
+    short x, y, w, h;                  /* where it is now */
+};
+
+#define MAX_WIDGETS 150
+static struct Widget wid[MAX_WIDGETS];
+static int nwid = 0;
+
+static struct Widget *rdTask, *cyVariant, *strOther, *cyFsSetting, *cyFs, *cyDetox, *cyArt, *cyDemoArt;
+static struct Widget *slJobs, *strDest, *chkOpt[O_COUNT];
+static struct Widget *rdSimple, *txSimpleCmd, *txTaskCmd, *txRunCmd, *txConf;
+static struct Widget *strPiCmd, *strDrive, *strPiHome, *strPiScripts, *strBase, *strBuild, *cyCopyVariant, *cyCopyMode;
+static struct Widget *chkCopyAfter, *strCopyDest, *chkDir[N_DIRS];
+static struct Widget *btStart, *btStop, *btCopy, *btStatus, *btServer, *btSave;
+static struct Widget *vwOut, *vwHelp, *pnServer;
+
+static struct Window *win = NULL;
+static struct Screen *pubScreen = NULL;
+static struct TextFont *topaz = NULL;
+static int page = P_BUILD;
+static BOOL advanced = FALSE;
+static struct Widget *focus = NULL;    /* the control the keyboard works on */
+static struct Widget *held = NULL;     /* the control under a held mouse button */
+static int heldPart = 0;
+static BOOL showFocus = FALSE;         /* set once Tab has been used */
+
+/* Colours: numbers of pens on the screen the window is on */
+static int pBack = 0, pText = 1, pShine = 1, pShadow = 2, pFill = 3, pFillText = 2, pHi = 1;
+
+static int fw = 8, fh = 8, fbase = 6;  /* the font's cell */
+static int rowH = 12, ctlH = 10, headH = 0;
+static int navX, navY, navW, navH;
+static int conX, conY, conW, conH;
+static int barY, statY, labW;
+
+/* What is in front of the page: only one thing at a time */
+enum { OV_NONE, OV_DROP, OV_ASK, OV_PICK };
+static int overlay = OV_NONE;
+static int ovX, ovY, ovW, ovH, ovSel = -1;
+
+static char statusText[LINE_SIZE] = "Ready";
+static char serverLine[7][100];
+static int serverLines = 0, serverState = 0;   /* 0 never, 1 asking, 2 works, 3 doesn't */
+
+/* The Output page's lines */
+static char *logLine[MAX_LOG];
+static int nLog = 0, logTop = 0;
+static BOOL logFollow = TRUE, viewDirty = FALSE;
+static int helpTop = 0;
+
+static void DrawPage(void);
+static void DrawWidget(struct Widget *w);
+static void OnChange(struct Widget *w);
+static void DoAction(int id);
+static void HideTip(void);
+static void SetStatus(const char *text);
+static BOOL HandleEvents(BOOL wait);
+
+/* ------------------------------------------------------------ values */
+static long V(const struct Widget *w)          { return w ? w->val : 0; }
+static const char *T(const struct Widget *w)   { return (w && w->buf) ? w->buf : ""; }
+
+static BOOL OnPage(const struct Widget *w)
+{
+    if (w->pages & PB_BAR) return TRUE;
+    return (w->pages & PB(page)) ? TRUE : FALSE;
+}
+
+static void Redraw(struct Widget *w)
+{
+    if (win && overlay == OV_NONE && OnPage(w)) DrawWidget(w);
+}
+
+static void SetV(struct Widget *w, long v)
+{
+    if (!w || w->val == v) return;
+    w->val = v;
+    Redraw(w);
+}
+
+static void SetT(struct Widget *w, const char *s)
+{
+    if (!w || !w->buf || !strcmp(w->buf, s)) return;
+    CopyStr(w->buf, s, w->size);
+    w->cur = w->off = 0;
+    Redraw(w);
+}
+
+static void SetOff(struct Widget *w, BOOL off)
+{
+    if (!w || ((w->flags & WF_OFF) != 0) == (off != 0)) return;
+    if (off) w->flags |= WF_OFF; else w->flags &= ~WF_OFF;
+    if (off && focus == w) focus = NULL;
+    Redraw(w);
+}
+
+/* ----------------------------------------------------------- drawing */
+static BOOL blank = FALSE;      /* all under this is blank already: a plain
+                                   Amiga draws slowly, so don't blank it twice */
+static void Box(int x, int y, int w, int h, int pen)
+{
+    if (w <= 0 || h <= 0 || (blank && pen == pBack)) return;
+    SetAPen(win->RPort, pen);
+    RectFill(win->RPort, x, y, x + w - 1, y + h - 1);
+}
+
+/* A 3D edge: raised, or sunk in. The upright lines are two pixels wide,
+   because pixels are tall and thin on the usual Workbench screens. */
+static void Bevel(int x, int y, int w, int h, BOOL sunk)
+{
+    int a = sunk ? pShadow : pShine, b = sunk ? pShine : pShadow;
+    Box(x, y, w, 1, a);
+    Box(x, y, 2, h, a);
+    Box(x + 1, y + h - 1, w - 1, 1, b);
+    Box(x + w - 1, y, 1, h, b);
+    Box(x + w - 2, y + 1, 1, h - 1, b);
+}
+
+/* n characters of s, then blanks up to n: replaces what was there without
+   a flicker. */
+static void TextPad(int x, int y, const char *s, int n, int fg, int bg)
+{
+    int len = (int)strlen(s);
+    struct RastPort *rp = win->RPort;
+    if (n <= 0) return;
+    if (len > n) len = n;
+    SetAPen(rp, fg);
+    SetBPen(rp, bg);
+    SetDrMd(rp, JAM2);
+    Move(rp, x, y + fbase);
+    if (len) Text(rp, (STRPTR)s, len);
+    if (len < n) Box(x + len * fw, y, (n - len) * fw, fh, bg);
+}
+
+static void TextAt(int x, int y, const char *s, int max, int fg)
+{
+    int len = (int)strlen(s);
+    if (len > max) len = max;
+    if (len <= 0) return;
+    SetAPen(win->RPort, fg);
+    SetDrMd(win->RPort, JAM1);
+    Move(win->RPort, x, y + fbase);
+    Text(win->RPort, (STRPTR)s, len);
+}
+
+static void Ghost(int x, int y, int w, int h)
+{
+    static UWORD pat[2] = { 0x4444, 0x1111 };
+    struct RastPort *rp = win->RPort;
+    SetAPen(rp, pBack);
+    SetDrMd(rp, JAM1);
+    SetAfPt(rp, pat, 1);
+    RectFill(rp, x, y, x + w - 1, y + h - 1);
+    SetAfPt(rp, NULL, 0);
+}
+
+static void Button(int x, int y, int w, int h, const char *label, BOOL down, BOOL off, char *hotOut)
+{
+    char t[48];
+    int i, n = 0, hot = -1, tx, ty = y + (h - fh) / 2;
+    for (i = 0; label[i] && n < (int)sizeof t - 1; i++) {
+        if (label[i] == '_') hot = n;
+        else t[n++] = label[i];
+    }
+    t[n] = 0;
+    if (hotOut) *hotOut = hot >= 0 ? t[hot] : 0;
+    if (n > (w - 4) / fw) n = (w - 4) / fw;
+    tx = x + (w - n * fw) / 2;
+    Box(x + 2, y + 1, w - 4, h - 2, down ? pFill : pBack);
+    Bevel(x, y, w, h, down);
+    TextAt(tx, ty, t, n, down ? pFillText : pText);
+    if (hot >= 0 && hot < n && ty + fh < y + h - 1)
+        Box(tx + hot * fw, ty + fbase + 1, fw - 1, 1, down ? pFillText : pText);
+    if (off) Ghost(x + 2, y + 1, w - 4, h - 2);
+}
+
+static void ArrowDown(int x, int y, int pen)
+{
+    int i;
+    for (i = 0; i < 4; i++) Box(x + i, y + i, 8 - 2 * i, 1, pen);
+}
+
+/* A number put into its slider text: "%ld hours" and the like. */
+static void NumText(const struct Widget *w, char *out, int size)
+{
+    const char *p = strstr(w->fmt, "%ld");
+    out[0] = 0;
+    if (!p) { CopyStr(out, w->fmt, size); return; }
+    AppendNum(out, w->val, size);
+    AppendStr(out, p + 3, size);
+}
+
+#define NUMCH 10                        /* room for a slider's text */
+static int CtlX(const struct Widget *w) { return w->x + labW; }
+static int CtlW(const struct Widget *w) { return w->w - labW; }
+static int BtnW(void)                   { return fw + 12; }
+
+/* The slider's bar between its two buttons */
+static void NumParts(const struct Widget *w, int *bx, int *bw)
+{
+    *bx = CtlX(w) + BtnW() + 2;
+    *bw = CtlW(w) - 2 * BtnW() - 4 - NUMCH * fw - 6;
+}
+
+static int StrChars(const struct Widget *w)
+{
+    return (CtlW(w) - 8 - ((w->flags & WF_DRAWER) ? BtnW() + 8 : 0)) / fw;
+}
+
+static void DrawStr(struct Widget *w)
+{
+    int x = CtlX(w), cw = CtlW(w), n = StrChars(w), len = (int)strlen(w->buf);
+    int ty = w->y + (ctlH - fh) / 2;
+    char c[2];
+    if (w->flags & WF_DRAWER) {
+        int bx = x + cw - BtnW() - 6;
+        cw -= BtnW() + 8;
+        Button(bx, w->y, BtnW() + 6, ctlH, "..", (held == w && heldPart == 1) ? TRUE : FALSE,
+               (w->flags & WF_OFF) ? TRUE : FALSE, NULL);
+    }
+    if (w->cur > len) w->cur = len;
+    if (w->cur < w->off) w->off = w->cur;
+    if (w->cur >= w->off + n) w->off = w->cur - n + 1;
+    if (focus != w && w->off > 0 && len < n) w->off = 0;
+    if (ctlH > fh + 2) {
+        Box(x + 2, w->y + 1, cw - 4, (ctlH - fh) / 2 - 1, pBack);
+        Box(x + 2, ty + fh, cw - 4, w->y + ctlH - 1 - ty - fh, pBack);
+    }
+    Bevel(x, w->y, cw, ctlH, TRUE);
+    TextPad(x + 4, ty, w->buf + w->off, n, pText, pBack);
+    if (focus == w && win) {
+        c[0] = w->cur < len ? w->buf[w->cur] : ' ';
+        c[1] = 0;
+        TextPad(x + 4 + (w->cur - w->off) * fw, ty, c, 1, pFillText, pFill);
+    }
+    if (w->flags & WF_OFF) Ghost(x + 2, w->y + 1, cw - 4, ctlH - 2);
+}
+
+/* The lines of a W_VIEW, and how far it is scrolled */
+static int ViewCount(const struct Widget *w);
+static const char *ViewLine(const struct Widget *w, int n);
+static int *ViewTop(const struct Widget *w)   { return w == vwHelp ? &helpTop : &logTop; }
+static int ViewRows(const struct Widget *w)   { return (w->h - 4) / (fh + 1); }
+static int ViewCols(const struct Widget *w)   { return (w->w - 8 - 18) / fw; }
+
+static void ViewLimit(const struct Widget *w)
+{
+    int max = ViewCount(w) - ViewRows(w), *top = ViewTop(w);
+    if (max < 0) max = 0;
+    if (w == vwOut && logFollow) *top = max;
+    if (*top > max) *top = max;
+    if (*top < 0) *top = 0;
+}
+
+static void DrawView(struct Widget *w)
+{
+    int i, rows = ViewRows(w), cols = ViewCols(w), n = ViewCount(w), top;
+    int bx = w->x + w->w - 18, by = w->y + ctlH, bh = w->h - 2 * ctlH, kh, ky;
+    ViewLimit(w);
+    top = *ViewTop(w);
+    Bevel(w->x, w->y, w->w - 20, w->h, TRUE);
+    for (i = 0; i < rows; i++) {
+        const char *s = top + i < n ? ViewLine(w, top + i) : "";
+        BOOL head = (s[0] == '\1') ? TRUE : FALSE;     /* a heading on the Help page */
+        TextPad(w->x + 4, w->y + 2 + i * (fh + 1), head ? s + 1 : s, cols, head ? pHi : pText, pBack);
+    }
+    Button(bx, w->y, 18, ctlH, "", (held == w && heldPart == 1) ? TRUE : FALSE, FALSE, NULL);
+    for (i = 0; i < 4; i++) Box(bx + 8 - i, w->y + (ctlH - 4) / 2 + i, 2 + 2 * i, 1, pText);
+    Button(bx, w->y + w->h - ctlH, 18, ctlH, "", (held == w && heldPart == 2) ? TRUE : FALSE, FALSE, NULL);
+    ArrowDown(bx + 5, w->y + w->h - ctlH + (ctlH - 4) / 2, pText);
+    Bevel(bx, by, 18, bh, TRUE);
+    bh -= 2; by++;
+    kh = n > rows ? bh * rows / n : bh;
+    if (kh < 6) kh = 6;
+    ky = n > rows ? (int)((long)(bh - kh) * top / (n - rows)) : 0;
+    Box(bx + 2, by, 14, ky, pBack);
+    Box(bx + 2, by + ky, 14, kh, pFill);
+    Box(bx + 2, by + ky + kh, 14, bh - ky - kh, pBack);
+}
+
+/* Text broken over lines of n characters, at spaces where there are any.
+   Returns the number of lines used. */
+static int DrawWrapped(int x, int y, int n, int rows, const char *s, int pen)
+{
+    char line[128];
+    int row = 0, i, brk;
+    if (n > (int)sizeof line - 1) n = sizeof line - 1;
+    while (row < rows) {
+        for (i = 0, brk = 0; s[i] && s[i] != '\n' && i < n; i++) if (s[i] == ' ') brk = i;
+        if (!s[i] || s[i] == '\n') brk = i;
+        else if (s[i] == ' ' || brk == 0) brk = i;
+        CopyStr(line, s, brk + 1);
+        TextPad(x, y + row * (fh + 1), line, n, pen, pBack);
+        row++;
+        s += brk;
+        if (*s == ' ' || *s == '\n') s++;
+        if (!*s) break;
+    }
+    for (i = row; i < rows; i++) TextPad(x, y + i * (fh + 1), "", n, pen, pBack);
+    return row;
+}
+
+static void DrawPanel(struct Widget *w)
+{
+    static const char *const heads[] = {
+        "Not asked yet. Press \"Check server\" to find out whether downloads will work.",
+        "Asking the server... this can take up to a minute.",
+        "The server is working. Downloads will work.",
+        "Downloads would not work just now:" };
+    int n = (w->w - 16) / fw, i, y = w->y + 3, rows = (w->h - 6) / (fh + 1), used;
+    Box(w->x + 2, w->y + 1, w->w - 4, w->h - 2, pBack);
+    Bevel(w->x, w->y, w->w, w->h, TRUE);
+    used = DrawWrapped(w->x + 8, y, n, serverState == 0 ? 2 : 1, heads[serverState],
+                       serverState >= 2 ? pHi : pText);
+    for (i = 0; i < serverLines && used < rows; i++) {
+        /* a long line takes as many rows as it needs, if they are there */
+        int need = ((int)strlen(serverLine[i]) + n - 1) / n;
+        if (need < 1) need = 1;
+        if (need > rows - used) need = rows - used;
+        used += DrawWrapped(w->x + 8, y + used * (fh + 1), n, need, serverLine[i], pText);
+    }
+}
+
+static void DrawWidget(struct Widget *w)
+{
+    char t[80];
+    int ty = w->y + (ctlH - fh) / 2, x, cw, i;
+    BOOL off = (w->flags & WF_OFF) ? TRUE : FALSE;
+    BOOL down = held == w ? TRUE : FALSE;
+
+    if (!win) return;
+    switch (w->type) {
+    case W_CHOICE: case W_NUM: case W_STR:
+        TextPad(w->x, ty, w->label, labW / fw - 1, pText, pBack);
+        break;
+    }
+    switch (w->type) {
+    case W_NOTE:
+        DrawWrapped(w->x, w->y + 1, w->w / fw, (w->rows * rowH) / (fh + 1), w->label, pText);
+        break;
+    case W_CHECK:
+        if (w->flags & WF_LEAD) TextPad(conX, ty, w->group, labW / fw - 1, pText, pBack);
+        x = w->x;
+        if (!(w->flags & (WF_GROUP | WF_WIDE))) {       /* label at the left, box in the column */
+            TextPad(w->x, ty, w->label, labW / fw - 1, pText, pBack);
+            x = CtlX(w);
+        }
+        Box(x + 2, w->y + 1, 18, ctlH - 2, pBack);
+        Bevel(x, w->y, 22, ctlH, FALSE);
+        if (w->val) {                                   /* the tick */
+            int bot = w->y + ctlH - 3, n = ctlH - 5;
+            for (i = 0; i < n; i++) Box(x + 10 + i, bot - i, 2, 1, pText);
+            for (i = 0; i < 3; i++) Box(x + 9 - i, bot - 1 - i, 2, 1, pText);
+        }
+        if (w->flags & (WF_GROUP | WF_WIDE))
+            TextAt(x + 27, ty, w->label, (w->w - 27) / fw, pText);
+        if (off) Ghost(x, w->y, w->w - (x - w->x), ctlH);
+        break;
+    case W_CHOICE:
+        x = CtlX(w); cw = CtlW(w);
+        Box(x + 2, w->y + 1, cw - 4, ctlH - 2, pBack);
+        Bevel(x, w->y, cw, ctlH, FALSE);
+        for (i = 0; i < w->val && w->items[i]; i++) ;
+        if (w->items[i]) TextAt(x + 6, ty, w->items[i], (cw - 32) / fw, pText);
+        Box(x + cw - 22, w->y + 2, 1, ctlH - 4, pShadow);
+        Box(x + cw - 21, w->y + 2, 1, ctlH - 4, pShine);
+        ArrowDown(x + cw - 15, w->y + (ctlH - 4) / 2, pText);
+        if (off) Ghost(x + 2, w->y + 1, cw - 4, ctlH - 2);
+        break;
+    case W_NUM: {
+        int bx, bw, k;
+        NumParts(w, &bx, &bw);
+        x = CtlX(w);
+        Button(x, w->y, BtnW(), ctlH, "-", (down && heldPart == 1) ? TRUE : FALSE, off, NULL);
+        Button(bx + bw + 2, w->y, BtnW(), ctlH, "+", (down && heldPart == 2) ? TRUE : FALSE, off, NULL);
+        Bevel(bx, w->y, bw, ctlH, TRUE);
+        k = (int)((bw - 4 - 12) * (w->val - w->min) / (w->max > w->min ? w->max - w->min : 1));
+        Box(bx + 2, w->y + 1, k, ctlH - 2, pBack);
+        Box(bx + 2 + k, w->y + 1, 12, ctlH - 2, pFill);
+        Box(bx + 14 + k, w->y + 1, bw - 16 - k, ctlH - 2, pBack);
+        if (off) Ghost(bx + 2, w->y + 1, bw - 4, ctlH - 2);
+        NumText(w, t, sizeof t);
+        TextPad(bx + bw + 2 + BtnW() + 6, ty, t, NUMCH, pText, pBack);
+        break; }
+    case W_STR:
+        DrawStr(w);
+        break;
+    case W_BIG:                                         /* one of a row of choices */
+        cw = w->w / w->cols;
+        for (i = 0; i < w->cols; i++)
+            Button(w->x + i * cw, w->y, cw - 4, w->h, w->items[i], w->val == i ? TRUE : FALSE, off, NULL);
+        break;
+    case W_BUTTON:
+        Button(w->x, w->y, w->w, w->h, w->label, down, off, NULL);
+        break;
+    case W_PANEL:
+        DrawPanel(w);
+        break;
+    case W_PREVIEW:
+        Bevel(w->x, w->y, w->w, w->h, TRUE);
+        DrawWrapped(w->x + 6, w->y + 2, (w->w - 12) / fw, (w->h - 4) / (fh + 1), w->buf, pText);
+        break;
+    case W_VIEW:
+        DrawView(w);
+        break;
+    }
+    /* The keyboard's place, once the keyboard is being used */
+    if (showFocus && focus == w && w->type != W_STR) {
+        int fx = w->x, fwid = w->w;
+        if (w->type == W_CHOICE || w->type == W_NUM) { fx = CtlX(w); fwid = CtlW(w); }
+        else if (w->type == W_CHECK) { fx = (w->flags & (WF_GROUP | WF_WIDE)) ? w->x : CtlX(w); fwid = 22; }
+        else if (w->type == W_BIG) { fwid = w->w / w->cols - 4; fx = w->x + (int)w->val * (w->w / w->cols); }
+        if (w->type != W_VIEW) {
+            int pen = w->type == W_BIG ? pFillText : pFill;
+            Box(fx + 3, w->y + w->h - 2, fwid - 6, 1, pen);
+            Box(fx + 3, w->y + 1, fwid - 6, 1, pen);
+        }
+    }
+}
+
+/* The list of pages down the left side */
+static const char *const pageName[P_COUNT] = {
+    "Build", "Task", "This run", "Collections", "Artwork", "Downloads", "Server", "System",
+    "Copy", "Tools", "Set-up", "Output", "Help" };
+static const char *const pageHead[P_COUNT] = {
+    "Build your games", "What to do this time", "Just for this run",
+    "Which collections to build", "Artwork shown in iGame", "Downloads and disk space",
+    "The download server", "How the Pi works, and notifications", "Copying games to this Amiga",
+    "Reports and small jobs", "How this Amiga reaches the Pi", "What the Pi says", "Help" };
+#define PAGES_SIMPLE   (PB(P_BUILD) | PB(P_COPY) | PB(P_SERVER) | PB(P_TOOLS) | PB(P_SETUP) | PB(P_OUT) | PB(P_HELP))
+#define PAGES_ADVANCED (PB(P_COUNT) - 1 - PB(P_BUILD))
+static int navPage[P_COUNT], navCount = 0;
+
+static void NavList(void)
+{
+    long show = advanced ? PAGES_ADVANCED : PAGES_SIMPLE;
+    int i;
+    navCount = 0;
+    for (i = 0; i < P_COUNT; i++) if (show & PB(i)) navPage[navCount++] = i;
+}
+
+static int NavRow(void) { int r = navH / 13; return r > rowH + 2 ? rowH + 2 : r; }
+
+static void DrawNav(void)
+{
+    int i, r = NavRow(), y;
+    Bevel(navX, navY, navW, navH, TRUE);
+    for (i = 0; i < 12; i++) {
+        BOOL on = (i < navCount && navPage[i] == page) ? TRUE : FALSE;
+        y = navY + 1 + i * r;
+        Box(navX + 2, y, navW - 4, r, on ? pFill : pBack);
+        if (i < navCount)
+            TextAt(navX + 10, y + (r - fh) / 2, pageName[navPage[i]], (navW - 14) / fw, on ? pFillText : pText);
+    }
+    y = navY + 1 + 12 * r;
+    Box(navX + 2, y, navW - 4, navY + navH - 1 - y, pBack);
+    Box(navX + 6, y - 1, navW - 12, 1, pShadow);
+    Box(navX + 8, y + 1, 14, r - 3, pBack);
+    Bevel(navX + 8, y + 1, 18, r - 2, FALSE);
+    if (advanced) {
+        int n = r - 5, bot = y + r - 3;
+        for (i = 0; i < n; i++) Box(navX + 15 + i, bot - 1 - i, 2, 1, pText);
+        Box(navX + 13, bot - 2, 2, 1, pText);
+        Box(navX + 12, bot - 3, 2, 1, pText);
+    }
+    TextAt(navX + 30, y + (r - fh) / 2, "Advanced", (navW - 32) / fw, pText);
+    if ((r - fh) / 2 + fbase + 2 < r) Box(navX + 30, y + (r - fh) / 2 + fbase + 1, fw - 1, 1, pText);
+}
+
+/* While something is going on the status line is a progress bar with the text
+   on it: the colour of the title bar fills it from the left. When nobody can
+   say how far it is, a block of that colour goes to and fro behind the text.
+   With nothing going on it has that colour all over. */
+#define BAR_NONE (-2)
+#define BAR_BUSY (-1)
+static int barPct = BAR_NONE, barStep = 0;
+
+/* n characters of the line from the first'th on, with blanks after its end */
+static void StatusPart(int x, int first, int n, int fg, int bg)
+{
+    int len = (int)strlen(statusText);
+    if (n > 0) TextPad(x + first * fw, statY + 2, first < len ? statusText + first : "", n, fg, bg);
+}
+
+/* The colours of one row of it, or of its ends: coloured from a to b */
+static void StatusRow(int x, int y, int w, int h, int a, int b)
+{
+    Box(x, y, a, h, pBack);
+    Box(x + a, y, b - a, h, pFill);
+    Box(x + b, y, w - b, h, pBack);
+}
+
+static int Within(int v, int lo, int hi) { return v < lo ? lo : v > hi ? hi : v; }
+
+static void DrawStatus(void)
+{
+    int x, w, a, b, n, ca, cb, c, y = statY + 2;
+    char one[2];
+    if (!win) return;
+    x = win->BorderLeft + 6;
+    w = win->Width - win->BorderLeft - win->BorderRight - 12;
+    a = 0;
+    b = w;
+    if (barPct == BAR_BUSY) {
+        int len = w / 5, room = w - len;
+        a = barStep * fw * 2 % (2 * room);
+        if (a > room) a = 2 * room - a;
+        b = a + len;
+    } else if (barPct != BAR_NONE) b = (int)((long)w * barPct / 100);
+
+    n = (w - 12) / fw;                                   /* characters that fit; 6 dots before them */
+    StatusRow(x, y - 1, w, 1, a, b);
+    StatusRow(x, y + fh, w, 1, a, b);
+    StatusRow(x, y, 6, fh, Within(a, 0, 6), Within(b, 0, 6));
+    c = 6 + n * fw;
+    StatusRow(x + c, y, w - c, fh, Within(a - c, 0, w - c), Within(b - c, 0, w - c));
+
+    /* Whole characters are written with their background, so nothing flickers;
+       one that an edge goes through is drawn over both colours. */
+    ca = Within((a - 6 + fw - 1) / fw, 0, n);            /* the first one all on the colour */
+    if (a <= 6) ca = 0;
+    cb = b <= 6 ? 0 : Within((b - 6) / fw, 0, n);        /* and the first one that is not */
+    if (cb < ca) cb = ca;
+    StatusPart(x + 6, 0, ca, pText, pBack);
+    StatusPart(x + 6, ca, cb - ca, pFillText, pFill);
+    StatusPart(x + 6, cb, n - cb, pText, pBack);
+    one[1] = 0;
+    for (c = ca - 1; c <= cb; c += cb - ca + 1) {
+        int cx = 6 + c * fw;
+        if (c < 0 || c >= n || b <= cx || a >= cx + fw || (a <= cx && b >= cx + fw)) continue;
+        StatusRow(x + cx, y, fw, fh, Within(a - cx, 0, fw), Within(b - cx, 0, fw));
+        one[0] = c < (int)strlen(statusText) ? statusText[c] : ' ';
+        TextAt(x + cx, y, one, 1, pText);
+    }
+}
+
+static void DrawStatusLine(void)
+{
+    Bevel(win->BorderLeft + 4, statY, win->Width - win->BorderLeft - win->BorderRight - 8, fh + 4, TRUE);
+    DrawStatus();
+}
+
+/* The text and the bar together, drawn once. pct 0 to 100, BAR_BUSY or
+   BAR_NONE; text NULL: as it is. */
+static void SetStatusBar(const char *text, int pct)
+{
+    BOOL same = (pct == barPct && pct != BAR_BUSY) ? TRUE : FALSE;
+    if (pct > 100) pct = 100;
+    barPct = pct;
+    if (pct == BAR_BUSY) barStep++;
+    if (text && strcmp(text, statusText)) { CopyStr(statusText, text, sizeof statusText); same = FALSE; }
+    if (!same && win && overlay == OV_NONE) DrawStatus();
+}
+
+static void SetBar(int pct) { SetStatusBar(NULL, pct); }
+
+/* ------------------------------------------------------------ layout */
+static void PlacePage(void)
+{
+    int i, x, col = 0, lastCols = 0, row = 0, top = conY + headH;
+    for (i = 0; i < nwid; i++) {
+        struct Widget *w = &wid[i];
+        if ((w->pages & PB_BAR) || !(w->pages & PB(page))) continue;
+        if (w->cols > 1 && w->type != W_BIG) {
+            if (w->cols != lastCols || col >= w->cols || (w->flags & WF_LEAD)) {
+                if (lastCols > 1) row++;
+                col = 0;
+                lastCols = w->cols;
+            }
+            x = conX + ((w->flags & WF_GROUP) ? labW : 0);
+            w->w = (conW - (x - conX)) / w->cols - (w->type == W_BUTTON ? 8 : 0);
+            w->x = x + col * ((conW - (x - conX)) / w->cols);
+            w->y = top + row * rowH;
+            w->h = ctlH;
+            col++;
+            continue;
+        }
+        if (lastCols > 1) row++;
+        lastCols = 0;
+        w->x = conX;
+        w->w = conW;
+        w->y = top + row * rowH;
+        w->h = w->rows * rowH - (rowH - ctlH);
+        if (w->type == W_VIEW) w->h = conY + conH - w->y;
+        row += w->rows;
+    }
+}
+
+static void Layout(void)
+{
+    static const int share[6] = { 7, 6, 10, 8, 14, 15 };
+    struct Widget *bar[6];
+    int ix = win->BorderLeft, iy = win->BorderTop, i, x, total = 0, room;
+    int iw = win->Width - win->BorderLeft - win->BorderRight;
+    int ih = win->Height - win->BorderTop - win->BorderBottom;
+    int btnH = fh + 6;
+
+    statY = iy + ih - fh - 5;
+    barY = statY - btnH - 2;
+    navX = ix + 4;
+    navY = iy + 2;
+    navW = 13 * fw + 10;
+    navH = barY - 3 - navY;
+    conX = navX + navW + 10;
+    conY = navY;
+    conW = ix + iw - 6 - conX;
+    conH = navH;
+    labW = 26 * fw;
+    PlacePage();
+
+    bar[0] = btStart; bar[1] = btStop; bar[2] = btCopy;
+    bar[3] = btStatus; bar[4] = btServer; bar[5] = btSave;
+    for (i = 0; i < 6; i++) total += share[i];
+    room = iw - 8 - 5 * 4;
+    for (i = 0, x = navX; i < 6; i++) {
+        bar[i]->x = x;
+        bar[i]->y = barY;
+        bar[i]->w = i == 5 ? ix + iw - 4 - x : room * share[i] / total;
+        bar[i]->h = btnH;
+        x += bar[i]->w + 4;
+    }
+}
+
+static void DrawPage(void)
+{
+    static char title[80];
+    int i;
+    if (!win) return;
+    HideTip();
+    PlacePage();
+    Box(conX - 6, conY, conW + 8, conH + 1, pBack);
+    blank = TRUE;
+    if (headH) {
+        TextAt(conX, conY + 1, pageHead[page], conW / fw, pHi);
+        Box(conX, conY + fh + 3, conW, 1, pShadow);
+        Box(conX, conY + fh + 4, conW, 1, pShine);
+    }
+    for (i = 0; i < nwid; i++)
+        if (!(wid[i].pages & PB_BAR) && (wid[i].pages & PB(page))) DrawWidget(&wid[i]);
+    blank = FALSE;
+    CopyStr(title, "whdsync " APP_RELEASE " - ", sizeof title);
+    AppendStr(title, pageHead[page], sizeof title);
+    SetWindowTitles(win, (UBYTE *)title, (UBYTE *)-1);
+}
+
+static void DrawAll(void)
+{
+    int i, ix, iw;
+    if (!win) return;
+    ix = win->BorderLeft;
+    iw = win->Width - win->BorderLeft - win->BorderRight;
+    Box(ix, win->BorderTop, iw, win->Height - win->BorderTop - win->BorderBottom, pBack);
+    blank = TRUE;
+    DrawNav();
+    DrawPage();
+    blank = TRUE;
+    for (i = 0; i < nwid; i++) if (wid[i].pages & PB_BAR) DrawWidget(&wid[i]);
+    blank = FALSE;
+    DrawStatusLine();
+}
+
+static void CheckBase(void);
+
+static void GoPage(int p)
+{
+    if (page == P_SETUP) CheckBase();        /* another whdsync folder: its settings */
+    focus = NULL;
+    held = NULL;
+    page = p;
+    if (!strncmp(statusText, "First time", 10)) SetStatus("Ready");
+    if (win && overlay == OV_NONE) { DrawNav(); DrawPage(); }
+}
+
+/* ----------------------------------------------------- status and log */
+static void SetStatus(const char *text)
+{
+    if (!strcmp(text, statusText)) return;
+    CopyStr(statusText, text, sizeof statusText);
+    if (win && overlay == OV_NONE) DrawStatus();
+}
+
+static int LogCols(void)
+{
+    int n = vwOut && win ? (conW - 26) / fw : 60;
+    return n < 20 ? 20 : n;
+}
+
+static void AddLogPiece(const char *s, int len, BOOL more)
+{
+    int ind = more ? 2 : 0, total = 1 + ind + len + 1;     /* 255 at the most */
+    char *p = (char *)AllocMem(total, MEMF_PUBLIC);
+    if (!p) return;
+    p[0] = (char)total;                                    /* for FreeMem */
+    if (more) p[1] = p[2] = ' ';
+    CopyStr(p + 1 + ind, s, len + 1);
+    if (nLog == MAX_LOG) {
+        int i;
+        FreeMem(logLine[0], (ULONG)(UBYTE)logLine[0][0]);
+        for (i = 1; i < MAX_LOG; i++) logLine[i - 1] = logLine[i];
+        nLog--;
+        if (!logFollow && logTop > 0) logTop--;
+    }
+    logLine[nLog++] = p;
+    viewDirty = TRUE;
+}
+
+/* Adds a line to the Output page, broken at spaces where it is too long. */
+static void AddLog(const char *line)
+{
+    int cols = LogCols(), len, brk;
+    BOOL more = FALSE;
+    if (cols > 200) cols = 200;
+    while (*line == ' ' && (int)strlen(line) > cols) line++;
+    for (;;) {
+        int room = more ? cols - 2 : cols;
+        len = (int)strlen(line);
+        if (len <= room) { AddLogPiece(line, len, more); return; }
+        for (brk = room; brk > room / 2 && line[brk] != ' '; brk--) ;
+        if (line[brk] != ' ') brk = room;
+        AddLogPiece(line, brk, more);
+        line += brk;
+        while (*line == ' ') line++;
+        if (!*line) return;
+        more = TRUE;
+    }
+}
+
+static void AddLog2(const char *a, const char *b)
+{
+    static char line[LINE_SIZE];
+    CopyStr(line, a, sizeof line);
+    AppendStr(line, b, sizeof line);
+    AddLog(line);
+}
+
+#define RULE "----------------------------------------------------------"
+
+static void FlushViews(void)
+{
+    if (!viewDirty) return;
+    viewDirty = FALSE;
+    if (win && page == P_OUT && overlay == OV_NONE) DrawWidget(vwOut);
+}
+
+static void FreeLog(void)
+{
+    while (nLog > 0) { nLog--; FreeMem(logLine[nLog], (ULONG)(UBYTE)logLine[nLog][0]); }
+}
+
+/* ----------------------------------------------------------- tooltips */
+/* A small window of its own without a border, opened without being made
+   the active one, so what is under it comes back by itself. */
+static struct Window *tip = NULL;
+static struct Widget *hover = NULL;
+static int hoverTicks = 0;
+
+static void HideTip(void)
+{
+    if (tip) { CloseWindow(tip); tip = NULL; }
+    hoverTicks = 0;
+}
+
+static void ShowTip(const char *text, int px, int py)
+{
+    struct NewWindow nw;
+    const char *p, *e;
+    int lines = 0, wide = 0, w, h, x, y, len;
+    int bg = pShine, fg = (v36 || pShadow != pShine) ? pShadow : pText;
+    if (tip || !text || !text[0]) return;
+    for (p = text; ; p = e + 1) {
+        for (e = p; *e && *e != '\n'; e++) ;
+        if (e - p > wide) wide = (int)(e - p);
+        lines++;
+        if (!*e) break;
+    }
+    w = wide * fw + 12;
+    h = lines * (fh + 1) + 5;
+    x = win->LeftEdge + px + 8;
+    y = win->TopEdge + py + 14;
+    if (x + w > win->WScreen->Width) x = win->WScreen->Width - w;
+    if (y + h > win->WScreen->Height) y = win->TopEdge + py - h - 6;
+    if (x < 0 || y < 0 || w > win->WScreen->Width) return;
+    memset(&nw, 0, sizeof nw);
+    nw.LeftEdge = x; nw.TopEdge = y; nw.Width = w; nw.Height = h;
+    nw.DetailPen = nw.BlockPen = 0xFF;
+    nw.Flags = WFLG_BORDERLESS | WFLG_SMART_REFRESH | WFLG_NOCAREREFRESH;
+    nw.Type = CUSTOMSCREEN;
+    nw.Screen = win->WScreen;
+    if (!v36 || (win->WScreen->Flags & SCREENTYPE) == WBENCHSCREEN) nw.Type = WBENCHSCREEN;
+    if (v36) {
+        struct TagItem tags[2];
+        tags[0].ti_Tag = WA_PubScreen; tags[0].ti_Data = (ULONG)win->WScreen;
+        tags[1].ti_Tag = TAG_DONE; tags[1].ti_Data = 0;
+        nw.Type = PUBLICSCREEN;
+        tip = OpenWindowTagList(&nw, tags);
+    } else {
+        tip = OpenWindow(&nw);
+    }
+    if (!tip) return;
+    SetFont(tip->RPort, win->RPort->Font);
+    SetAPen(tip->RPort, fg);
+    RectFill(tip->RPort, 0, 0, w - 1, h - 1);
+    SetAPen(tip->RPort, bg);
+    RectFill(tip->RPort, 2, 1, w - 3, h - 2);
+    SetAPen(tip->RPort, fg);
+    SetDrMd(tip->RPort, JAM1);
+    for (p = text, y = 3; ; p = e + 1, y += fh + 1) {
+        for (e = p; *e && *e != '\n'; e++) ;
+        len = (int)(e - p);
+        Move(tip->RPort, 6, y + fbase);
+        if (len) Text(tip->RPort, (STRPTR)p, len);
+        if (!*e) break;
+    }
+}
+
+/* -------------------------------------------------- what is in front */
+static void CloseOverlay(void)
+{
+    int was = overlay, i;
+    overlay = OV_NONE;
+    if (!win) return;
+    if (was == OV_DROP) {
+        DrawPage();
+        for (i = 0; i < nwid; i++) if (wid[i].pages & PB_BAR) DrawWidget(&wid[i]);
+        DrawStatus();
+    } else {
+        DrawAll();
+    }
+}
+
+static void OverlayBox(void)
+{
+    Box(ovX, ovY, ovW, ovH, pBack);
+    Bevel(ovX, ovY, ovW, ovH, FALSE);
+    Box(ovX + 4, ovY + ovH, ovW, 2, pShadow);           /* its shadow */
+    Box(ovX + ovW, ovY + 3, 4, ovH, pShadow);
+}
+
+/* --- the list a choice drops down --- */
+static struct Widget *dropFor = NULL;
+static int dropCount = 0;
+
+static void DrawDropRow(int i)
+{
+    int y = ovY + 2 + i * (fh + 3);
+    BOOL on = i == ovSel ? TRUE : FALSE;
+    Box(ovX + 2, y, ovW - 4, fh + 3, on ? pFill : pBack);
+    TextAt(ovX + 6, y + 1, dropFor->items[i], (ovW - 10) / fw, on ? pFillText : pText);
+}
+
+static void OpenDrop(struct Widget *w)
+{
+    int i;
+    HideTip();
+    dropFor = w;
+    for (dropCount = 0; w->items[dropCount]; dropCount++) ;
+    ovSel = (int)w->val;
+    ovX = CtlX(w); ovW = CtlW(w) - 4;
+    ovH = dropCount * (fh + 3) + 4;
+    ovY = w->y + ctlH;
+    if (ovY + ovH + 2 > conY + conH) ovY = w->y - ovH - 2;
+    if (ovY < conY) ovY = conY + conH - ovH - 2;
+    if (ovY < win->BorderTop) ovY = win->BorderTop;
+    overlay = OV_DROP;
+    OverlayBox();
+    for (i = 0; i < dropCount; i++) DrawDropRow(i);
+}
+
+static int DropAt(int mx, int my)
+{
+    int i = (my - ovY - 2) / (fh + 3);
+    if (mx < ovX || mx >= ovX + ovW || my < ovY + 2 || i < 0 || i >= dropCount) return -1;
+    return i;
+}
+
+static void DropMove(int i)
+{
+    int old = ovSel;
+    if (i < 0 || i >= dropCount || i == ovSel) return;
+    ovSel = i;
+    if (old >= 0) DrawDropRow(old);
+    DrawDropRow(i);
+}
+
+static void DropDone(int i)
+{
+    struct Widget *w = dropFor;
+    CloseOverlay();
+    if (i >= 0 && i != w->val) { SetV(w, i); OnChange(w); }
+}
+
+/* --- a question, with up to four buttons --- */
+static const char *askText;
+static long askUnseen = 0;          /* the answer when there is no window: tests */
+static char askBtn[4][32], askHot[4];
+static int askN = 0, askAnswer = -1, askBX[4], askBW[4], askBY;
+
+static void DrawAskButton(int i, BOOL down)
+{
+    Button(askBX[i], askBY, askBW[i], fh + 6, askBtn[i], down, FALSE, &askHot[i]);
+}
+
+static void DrawAsk(void)
+{
+    const char *p = askText, *e;
+    int y = ovY + 8, i;
+    static char line[100];
+    OverlayBox();
+    for (;; p = e + 1, y += fh + 2) {
+        for (e = p; *e && *e != '\n'; e++) ;
+        CopyStr(line, p, (e - p) + 1 < (int)sizeof line ? (int)(e - p) + 1 : (int)sizeof line);
+        TextAt(ovX + 14, y, line, (ovW - 28) / fw, pText);
+        if (!*e) break;
+    }
+    for (i = 0; i < askN; i++) DrawAskButton(i, FALSE);
+}
+
+/* Shows text with the buttons given as "_Yes|_No" and waits. The answer is
+   counted from 1, and the last button is 0. */
+static long Ask(const char *gadgets, const char *text)
+{
+    const char *p, *e;
+    int lines = 1, wide = 0, n = 0, i, total = 0, x;
+    askText = text;
+    if (!win) return askUnseen;
+    if (overlay != OV_NONE) CloseOverlay();
+    HideTip();
+    held = NULL;
+    for (p = text; ; p = e + 1) {
+        for (e = p; *e && *e != '\n'; e++) ;
+        if (e - p > wide) wide = (int)(e - p);
+        if (!*e) break;
+        lines++;
+    }
+    for (p = gadgets, askN = 0; askN < 4; p = e + 1) {
+        for (e = p; *e && *e != '|'; e++) ;
+        CopyStr(askBtn[askN], p, (e - p) + 1 < 32 ? (int)(e - p) + 1 : 32);
+        for (n = 0, i = 0; askBtn[askN][i]; i++) if (askBtn[askN][i] != '_') n++;
+        askBW[askN] = n * fw + 24;
+        total += askBW[askN] + 8;
+        askN++;
+        if (!*e) break;
+    }
+    ovW = wide * fw + 28;
+    if (total + 20 > ovW) ovW = total + 20;
+    ovH = lines * (fh + 2) + fh + 6 + 22;
+    ovX = (win->Width - ovW) / 2;
+    ovY = win->BorderTop + (win->Height - win->BorderTop - ovH) / 2;
+    if (ovX < win->BorderLeft) ovX = win->BorderLeft;
+    askBY = ovY + ovH - fh - 6 - 7;
+    if (askN == 1) askBX[0] = ovX + (ovW - askBW[0]) / 2;
+    else for (i = 0, x = ovX + 10; i < askN; i++) {
+        askBX[i] = i == askN - 1 ? ovX + ovW - 10 - askBW[i] : x;
+        x += askBW[i] + 8;
+    }
+    askAnswer = -1;
+    ovSel = -1;
+    overlay = OV_ASK;
+    DrawAsk();
+    while (askAnswer < 0 && overlay == OV_ASK) HandleEvents(TRUE);
+    CloseOverlay();
+    i = askAnswer < 0 ? askN - 1 : askAnswer;
+    return i == askN - 1 ? 0 : i + 1;
+}
+
+/* --- choosing a drawer, where there is no ASL requester (1.3) --- */
+#define PICK_MAX  150
+#define PICK_NAME 32
+static char *pickList = NULL;           /* PICK_MAX names */
+static char pickPath[PATH_SIZE];
+static int pickN = 0, pickTop = 0, pickRows = 8, pickDone = 0;   /* 1 use it, 2 cancel */
+static int pickBX[3], pickBW[3], pickBY;
+static const char *const pickBtn[3] = { "_Use this drawer", "_Go up", "_Cancel" };
+
+static void PickAdd(const char *name)
+{
+    int i, j;
+    if (pickN >= PICK_MAX || !name[0]) return;
+    for (i = 0; i < pickN && strcmp(pickList + i * PICK_NAME, name) < 0; i++) ;
+    for (j = pickN; j > i; j--)
+        memcpy(pickList + j * PICK_NAME, pickList + (j - 1) * PICK_NAME, PICK_NAME);
+    CopyStr(pickList + i * PICK_NAME, name, PICK_NAME);
+    pickN++;
+}
+
+/* The drawers in pickPath, or the disks and assigned names when it is "" */
+static void PickRead(void)
+{
+    pickN = pickTop = 0;
+    if (!pickPath[0]) {
+        /* The list of devices, as DosBase has held it since 1.0. Names are
+           copied out with task switching off, because the list can change. */
+        struct DosInfo *di = (struct DosInfo *)
+            BADDR(((struct RootNode *)((struct DosLibrary *)DOSBase)->dl_Root)->rn_Info);
+        struct DeviceList *dl;
+        Forbid();
+        for (dl = (struct DeviceList *)BADDR(di->di_DevInfo); dl; dl = (struct DeviceList *)BADDR(dl->dl_Next)) {
+            const UBYTE *b = (const UBYTE *)BADDR(dl->dl_Name);
+            char name[PICK_NAME];
+            int n, i;
+            if (dl->dl_Type != DLT_VOLUME && dl->dl_Type != DLT_DIRECTORY) continue;
+            if (dl->dl_Type == DLT_VOLUME && !dl->dl_Task) continue;     /* not in a drive now */
+            n = b[0];
+            if (n > PICK_NAME - 2) n = PICK_NAME - 2;
+            for (i = 0; i < n; i++) name[i] = (char)b[i + 1];
+            name[n] = ':';
+            name[n + 1] = 0;
+            PickAdd(name);
+        }
+        Permit();
+    } else {
+        struct FileInfoBlock *fib = (struct FileInfoBlock *)AllocMem(sizeof *fib, MEMF_PUBLIC);
+        BPTR lock = Lock((STRPTR)pickPath, ACCESS_READ);
+        if (fib && lock && Examine(lock, fib))
+            while (ExNext(lock, fib)) if (fib->fib_DirEntryType > 0) PickAdd((const char *)fib->fib_FileName);
+        if (lock) UnLock(lock);
+        if (fib) FreeMem(fib, sizeof *fib);
+    }
+}
+
+static void PickUp(void)
+{
+    int n = (int)strlen(pickPath);
+    if (n && pickPath[n - 1] == '/') n--;
+    if (n && pickPath[n - 1] == ':') n = 0;
+    while (n > 0 && pickPath[n - 1] != '/' && pickPath[n - 1] != ':') n--;
+    if (n > 1 && pickPath[n - 1] == '/') n--;
+    pickPath[n] = 0;
+    PickRead();
+}
+
+static void DrawPick(BOOL all)
+{
+    int i, n = (ovW - 40) / fw;
+    if (all) {
+        OverlayBox();
+        TextAt(ovX + 10, ovY + 5, "Open a drawer by clicking its name, then \"Use this drawer\".", (ovW - 16) / fw, pText);
+        Bevel(ovX + 8, ovY + fh + 10, ovW - 16, fh + 4, TRUE);
+        Bevel(ovX + 8, ovY + 2 * fh + 18, ovW - 16, pickRows * (fh + 2) + 4, TRUE);
+        for (i = 0; i < 3; i++)
+            Button(pickBX[i], pickBY, pickBW[i], fh + 6, pickBtn[i], FALSE, (i == 0 && !pickPath[0]) ? TRUE : FALSE, NULL);
+    }
+    TextPad(ovX + 14, ovY + fh + 12, pickPath[0] ? pickPath : "(choose a disk)", (ovW - 28) / fw, pHi, pBack);
+    for (i = 0; i < pickRows; i++) {
+        const char *s = pickTop + i < pickN ? pickList + (pickTop + i) * PICK_NAME : "";
+        if (pickN == 0 && i == 0) s = pickPath[0] ? "(no drawers inside this one)" : "";
+        TextPad(ovX + 14, ovY + 2 * fh + 20 + i * (fh + 2), s, n, pText, pBack);
+    }
+    ArrowDown(ovX + ovW - 24, ovY + 2 * fh + 18 + pickRows * (fh + 2) - 4, pickTop + pickRows < pickN ? pText : pBack);
+    for (i = 0; i < 4; i++) Box(ovX + ovW - 21 - i, ovY + 2 * fh + 21 + i, 2 + 2 * i, 1, pickTop > 0 ? pText : pBack);
+}
+
+static void PickClick(int mx, int my)
+{
+    int i, y0 = ovY + 2 * fh + 20;
+    for (i = 0; i < 3; i++)
+        if (mx >= pickBX[i] && mx < pickBX[i] + pickBW[i] && my >= pickBY && my < pickBY + fh + 6) {
+            if (i == 0 && pickPath[0]) pickDone = 1;
+            else if (i == 1) { PickUp(); DrawPick(TRUE); }
+            else if (i == 2) pickDone = 2;
+            return;
+        }
+    i = (my - y0) / (fh + 2);
+    if (my < y0 || i >= pickRows || mx < ovX + 8 || mx > ovX + ovW - 8) return;
+    if (mx > ovX + ovW - 32) {                          /* the arrows at the right */
+        if (i < pickRows / 2) pickTop -= pickRows - 1; else pickTop += pickRows - 1;
+        if (pickTop > pickN - pickRows) pickTop = pickN - pickRows;
+        if (pickTop < 0) pickTop = 0;
+        DrawPick(FALSE);
+        return;
+    }
+    if (pickTop + i < pickN) {
+        static char next[PATH_SIZE];
+        if (JoinPath(pickPath, pickList + (pickTop + i) * PICK_NAME, next, sizeof next)) {
+            CopyStr(pickPath, next, sizeof pickPath);
+            PickRead();
+            DrawPick(TRUE);
+        }
+    }
+}
+
+static BOOL PickDrawerOwn(const char *start, char *out, int size)
+{
+    BPTR lock;
+    int i, x;
+    pickList = (char *)AllocMem(PICK_MAX * PICK_NAME, MEMF_PUBLIC);
+    if (!pickList) return FALSE;
+    CopyStr(pickPath, start, sizeof pickPath);
+    lock = pickPath[0] ? Lock((STRPTR)pickPath, ACCESS_READ) : 0;
+    if (lock) UnLock(lock); else pickPath[0] = 0;
+    PickRead();
+    ovW = 62 * fw;
+    if (ovW > win->Width - 20) ovW = win->Width - 20;
+    ovH = win->Height - win->BorderTop - 20;
+    pickRows = (ovH - 3 * fh - 36) / (fh + 2);
+    if (pickRows > 16) pickRows = 16;
+    ovH = pickRows * (fh + 2) + 3 * fh + 36;
+    ovX = (win->Width - ovW) / 2;
+    ovY = win->BorderTop + (win->Height - win->BorderTop - ovH) / 2;
+    pickBY = ovY + ovH - fh - 10;
+    for (i = 0, x = ovX + 8; i < 3; i++) {
+        pickBW[i] = ((int)strlen(pickBtn[i]) - 1) * fw + 20;
+        pickBX[i] = i == 2 ? ovX + ovW - 8 - pickBW[i] : x;
+        x += pickBW[i] + 8;
+    }
+    pickDone = 0;
+    overlay = OV_PICK;
+    DrawPick(TRUE);
+    while (!pickDone && overlay == OV_PICK) HandleEvents(TRUE);
+    CloseOverlay();
+    FreeMem(pickList, PICK_MAX * PICK_NAME);
+    pickList = NULL;
+    if (pickDone != 1) return FALSE;
+    return CopyStr(out, pickPath, size);
+}
+
+static BOOL PickDrawer(const char *title, const char *start, char *out, int size)
+{
+    if (v36 && !AslBase) AslBase = OpenLibrary((STRPTR)"asl.library", 36);
+    if (v36 && AslBase) {
+        struct FileRequester *fr;
+        struct TagItem tags[5];
+        BOOL ok = FALSE;
+        tags[0].ti_Tag = ASLFR_TitleText;     tags[0].ti_Data = (ULONG)title;
+        tags[1].ti_Tag = ASLFR_InitialDrawer; tags[1].ti_Data = (ULONG)start;
+        tags[2].ti_Tag = ASLFR_Window;        tags[2].ti_Data = (ULONG)win;
+        tags[3].ti_Tag = ASLFR_DrawersOnly;   tags[3].ti_Data = TRUE;   /* V38; 2.x ignores it */
+        tags[4].ti_Tag = TAG_DONE;            tags[4].ti_Data = 0;
+        fr = (struct FileRequester *)AllocAslRequest(ASL_FileRequest, tags);
+        if (fr) {
+            if (AslRequest(fr, NULL)) ok = CopyStr(out, (const char *)fr->fr_Drawer, size);
+            FreeAslRequest(fr);
+            return ok;
+        }
+    }
+    return PickDrawerOwn(start, out, size);
+}
+
+/* ------------------------------------------------------ mouse and keys */
+static struct Widget *WidgetAt(int mx, int my)
+{
+    int i;
+    for (i = 0; i < nwid; i++) {
+        struct Widget *w = &wid[i];
+        if (!OnPage(w)) continue;
+        if (mx >= w->x && mx < w->x + w->w && my >= w->y && my < w->y + w->h) return w;
+    }
+    return NULL;
+}
+
+static void Focus(struct Widget *w)
+{
+    struct Widget *old = focus;
+    if (w == old) return;
+    focus = w;
+    if (old) Redraw(old);
+    if (w) Redraw(w);
+}
+
+static void StepNum(struct Widget *w, long by)
+{
+    long v = w->val + by;
+    if (v < w->min) v = w->min;
+    if (v > w->max) v = w->max;
+    if (v != w->val) { SetV(w, v); OnChange(w); }
+}
+
+static void ScrollView(struct Widget *w, int by)
+{
+    int *top = ViewTop(w), old = *top, max = ViewCount(w) - ViewRows(w);
+    if (w == vwOut) logFollow = FALSE;
+    *top += by;
+    ViewLimit(w);
+    if (w == vwOut && *top >= max) logFollow = TRUE;
+    if (*top != old) Redraw(w);
+}
+
+static void BrowseOther(struct Widget *w);
+static BOOL NamesReady(int id);
+
+static void BrowseFor(struct Widget *w)
+{
+    static char path[PATH_SIZE];
+    if (w == strOther) { BrowseOther(w); return; }
+    if (!PickDrawer(w->label, w->buf, path, sizeof path)) return;
+    SetT(w, path);
+    OnChange(w);
+    if (w == strCopyDest) NamesReady(0);
+}
+
+static void DragTo(struct Widget *w, int mx, int my)
+{
+    if (w->type == W_NUM && heldPart == 3) {
+        int bx, bw;
+        long v;
+        NumParts(w, &bx, &bw);
+        v = w->min + ((long)(mx - bx - 8) * (w->max - w->min) + (bw - 16) / 2) / (bw - 16);
+        if (v < w->min) v = w->min;
+        if (v > w->max) v = w->max;
+        if (v != w->val) { SetV(w, v); OnChange(w); }
+    } else if (w->type == W_VIEW && heldPart == 3) {
+        int bh = w->h - 2 * ctlH, extra = ViewCount(w) - ViewRows(w);
+        if (extra > 0) ScrollView(w, (int)((long)(my - w->y - ctlH) * extra / bh) - *ViewTop(w));
+    }
+}
+
+static void Click(int mx, int my, BOOL shift)
+{
+    struct Widget *w;
+    int i;
+    showFocus = FALSE;
+    if (mx >= navX && mx < navX + navW && my >= navY && my < navY + navH) {
+        i = (my - navY - 1) / NavRow();
+        if (i < 12 && i < navCount) GoPage(navPage[i]);
+        else if (i >= 12) DoAction(-1);
+        return;
+    }
+    w = WidgetAt(mx, my);
+    if (!w || (w->flags & WF_OFF)) { Focus(NULL); return; }
+    heldPart = 0;
+    switch (w->type) {
+    case W_CHECK:
+        Focus(w);
+        if (!(w->flags & (WF_GROUP | WF_WIDE)) && mx > CtlX(w) + 40) return;
+        SetV(w, !w->val);
+        OnChange(w);
+        return;
+    case W_CHOICE:
+        if (mx < CtlX(w)) return;
+        Focus(w);
+        if (shift) {                      /* as a cycle gadget: straight to the next */
+            for (i = 0; w->items[i]; i++) ;
+            SetV(w, (w->val + 1) % i);
+            OnChange(w);
+        } else OpenDrop(w);
+        return;
+    case W_BIG:
+        Focus(w);
+        i = (mx - w->x) / (w->w / w->cols);
+        if (i < w->cols) { SetV(w, i); OnChange(w); }
+        return;
+    case W_STR:
+        if (mx < CtlX(w)) return;
+        if ((w->flags & WF_DRAWER) && mx >= CtlX(w) + CtlW(w) - BtnW() - 6) { held = w; heldPart = 1; Redraw(w); return; }
+        w->cur = w->off + (mx - CtlX(w) - 4) / fw;
+        if (w->cur < 0) w->cur = 0;
+        if (w->cur > (int)strlen(w->buf)) w->cur = (int)strlen(w->buf);
+        if (focus == w) Redraw(w); else Focus(w);
+        return;
+    case W_NUM: {
+        int bx, bw;
+        NumParts(w, &bx, &bw);
+        if (mx < CtlX(w)) return;
+        Focus(w);
+        held = w;
+        if (mx < bx) { heldPart = 1; StepNum(w, -1); }
+        else if (mx >= bx + bw && mx < bx + bw + 2 + BtnW()) { heldPart = 2; StepNum(w, 1); }
+        else if (mx < bx + bw) { heldPart = 3; DragTo(w, mx, my); }
+        else held = NULL;
+        if (held) Redraw(w);
+        return; }
+    case W_VIEW:
+        Focus(w);
+        if (mx < w->x + w->w - 18) return;
+        held = w;
+        if (my < w->y + ctlH) { heldPart = 1; ScrollView(w, -3); }
+        else if (my >= w->y + w->h - ctlH) { heldPart = 2; ScrollView(w, 3); }
+        else { heldPart = 3; DragTo(w, mx, my); }
+        Redraw(w);
+        return;
+    case W_BUTTON:
+        held = w;
+        Redraw(w);
+        return;
+    }
+    Focus(NULL);
+}
+
+static void Release(int mx, int my)
+{
+    struct Widget *w = held;
+    if (!w) return;
+    held = NULL;
+    Redraw(w);
+    if (w->flags & WF_OFF) return;
+    if (WidgetAt(mx, my) != w) return;            /* slid off it: changed their mind */
+    if (w->type == W_BUTTON) DoAction(w->id);
+    else if (w->type == W_STR && heldPart == 1) BrowseFor(w);
+}
+
+/* Ten times a second while the window is active */
+static void Tick(int mx, int my)
+{
+    struct Widget *w;
+    static int lastX = -1, lastY = -1;
+    if (overlay == OV_DROP) { DropMove(DropAt(mx, my)); return; }
+    if (overlay != OV_NONE) return;
+    if (held) {
+        if (held->type == W_NUM && heldPart < 3) StepNum(held, heldPart == 1 ? -1 : 1);
+        else if (held->type == W_VIEW && heldPart < 3) ScrollView(held, heldPart == 1 ? -3 : 3);
+        else DragTo(held, mx, my);
+        return;
+    }
+    w = WidgetAt(mx, my);
+    if (w != hover) { HideTip(); hover = w; }
+    if (mx != lastX || my != lastY) { if (!tip) hoverTicks = 0; lastX = mx; lastY = my; }
+    else if (w && w->help && ++hoverTicks == 7) ShowTip(w->help, mx, my);
+}
+
+static void NextFocus(int dir)
+{
+    int i = focus ? (int)(focus - wid) : (dir > 0 ? -1 : nwid), n;
+    showFocus = TRUE;
+    for (n = 0; n < nwid; n++) {
+        i += dir;
+        if (i >= nwid) i = 0;
+        if (i < 0) i = nwid - 1;
+        if (!OnPage(&wid[i]) || (wid[i].flags & WF_OFF)) continue;
+        if (wid[i].type == W_NOTE || wid[i].type == W_PANEL || wid[i].type == W_PREVIEW) continue;
+        if (wid[i].type == W_STR) wid[i].cur = (int)strlen(wid[i].buf);
+        Focus(&wid[i]);
+        return;
+    }
+}
+
+static void EditKey(struct Widget *w, int code, int ch, BOOL shift, BOOL ami)
+{
+    int len = (int)strlen(w->buf), i;
+    if (code == CURSORLEFT)       w->cur = shift ? 0 : (w->cur > 0 ? w->cur - 1 : 0);
+    else if (code == CURSORRIGHT) w->cur = shift ? len : (w->cur < len ? w->cur + 1 : len);
+    else if (ami && (ch == 'x' || ch == 'X')) { w->buf[0] = 0; w->cur = 0; OnChange(w); }
+    else if (code == 0x41) {                                         /* Backspace */
+        if (w->cur == 0) return;
+        for (i = w->cur - 1; i < len; i++) w->buf[i] = w->buf[i + 1];
+        w->cur--;
+        OnChange(w);
+    } else if (code == 0x46) {                                       /* Del */
+        if (w->cur >= len) return;
+        for (i = w->cur; i < len; i++) w->buf[i] = w->buf[i + 1];
+        OnChange(w);
+    } else if (ch >= 32 && ch != 127 && !(ch >= 128 && ch < 160) && len < w->size - 1) {
+        for (i = len + 1; i > w->cur; i--) w->buf[i] = w->buf[i - 1];
+        w->buf[w->cur++] = (char)ch;
+        OnChange(w);
+    } else return;
+    Redraw(w);
+}
+
+/* The letter underlined on each button of the bottom row */
+static BOOL HotKey(int ch)
+{
+    int i, j;
+    if (ch >= 'A' && ch <= 'Z') ch += 32;
+    if (ch == 'a') { DoAction(-1); return TRUE; }          /* Advanced */
+    for (i = 0; i < nwid; i++) {
+        const char *l = wid[i].label;
+        if (wid[i].type != W_BUTTON || !OnPage(&wid[i]) || (wid[i].flags & WF_OFF)) continue;
+        for (j = 0; l[j]; j++) {
+            int c = l[j + 1];
+            if (l[j] != '_') continue;
+            if (c >= 'A' && c <= 'Z') c += 32;
+            if (c == ch) { DoAction(wid[i].id); return TRUE; }
+        }
+    }
+    return FALSE;
+}
+
+static void Key(int code, int ch, UWORD qual)
+{
+    BOOL shift = (qual & (IEQUALIFIER_LSHIFT | IEQUALIFIER_RSHIFT)) ? TRUE : FALSE;
+    BOOL ami = (qual & (IEQUALIFIER_LCOMMAND | IEQUALIFIER_RCOMMAND)) ? TRUE : FALSE;
+    struct Widget *w = focus;
+    int i;
+
+    HideTip();
+    if (overlay == OV_ASK) {
+        if (code == 0x44 || code == 0x43) askAnswer = 0;                 /* Return */
+        else if (code == 0x45) askAnswer = askN - 1;                     /* Esc */
+        else for (i = 0; i < askN; i++) if (askHot[i] && ((ch | 32) == (askHot[i] | 32))) askAnswer = i;
+        return;
+    }
+    if (overlay == OV_DROP) {
+        if (code == 0x45) DropDone(-1);
+        else if (code == CURSORUP) DropMove(ovSel - 1);
+        else if (code == CURSORDOWN) DropMove(ovSel + 1);
+        else if (code == 0x44 || code == 0x43 || code == 0x40) DropDone(ovSel);
+        return;
+    }
+    if (overlay == OV_PICK) {
+        if (code == 0x45) pickDone = 2;
+        else if ((code == 0x44 || code == 0x43) && pickPath[0]) pickDone = 1;
+        else if (code == CURSORUP && pickTop > 0) { pickTop--; DrawPick(FALSE); }
+        else if (code == CURSORDOWN && pickTop + pickRows < pickN) { pickTop++; DrawPick(FALSE); }
+        return;
+    }
+    if (code == 0x42) { NextFocus(shift ? -1 : 1); return; }             /* Tab */
+    if (code == 0x5F) {                                                  /* Help */
+        if (w && w->help) ShowTip(w->help, w->x + 30, w->y);
+        else if (hover && hover->help) ShowTip(hover->help, win->MouseX, win->MouseY);
+        else GoPage(P_HELP);
+        return;
+    }
+    if (code >= 0x50 && code <= 0x59) {                                  /* F1 to F10 */
+        i = code - 0x50 + (shift ? 10 : 0);
+        if (i < navCount) GoPage(navPage[i]);
+        return;
+    }
+    if (w && w->type == W_STR) {
+        if (code == 0x44 || code == 0x43 || code == 0x45) { Focus(NULL); return; }
+        if (!ami || ch == 'x' || ch == 'X') { EditKey(w, code, ch, shift, ami); return; }
+    }
+    if (ami) { HotKey(ch); return; }
+    if (w && showFocus && (code == 0x40 || code == 0x44)) {              /* Space, Return */
+        if (w->type == W_CHECK) { SetV(w, !w->val); OnChange(w); return; }
+        if (w->type == W_CHOICE) { OpenDrop(w); return; }
+        if (w->type == W_BUTTON) { DoAction(w->id); return; }
+    }
+    if (w && w->type == W_NUM && (code == CURSORLEFT || code == CURSORRIGHT)) {
+        StepNum(w, code == CURSORLEFT ? -1 : 1);
+        return;
+    }
+    if (w && w->type == W_BIG && (code == CURSORLEFT || code == CURSORRIGHT)) {
+        i = (int)w->val + (code == CURSORLEFT ? -1 : 1);
+        if (i >= 0 && i < w->cols) { SetV(w, i); OnChange(w); }
+        return;
+    }
+    if (code == CURSORUP || code == CURSORDOWN) {
+        struct Widget *view = page == P_OUT ? vwOut : page == P_HELP ? vwHelp : NULL;
+        if (view) {
+            i = shift ? ViewRows(view) - 1 : 1;
+            ScrollView(view, code == CURSORUP ? -i : i);
+            return;
+        }
+        for (i = 0; i < navCount && navPage[i] != page; i++) ;
+        i += code == CURSORUP ? -1 : 1;
+        if (i >= 0 && i < navCount) GoPage(navPage[i]);
+        return;
+    }
+    if (ch) HotKey(ch);
+}
+
+/* ================================================================== */
+/* Reading retroplay.conf (the same rules lib.sh uses)                 */
+/* ================================================================== */
+static struct Setting *FindSetting(const char *key, int keyLen)
+{
+    struct Setting *s;
+    for (s = settings; s->key; s++) {
+        if ((int)strlen(s->key) == keyLen && strncmp(s->key, key, keyLen) == 0) return s;
+    }
+    return NULL;
+}
+
+/* For a settings line, where its key starts and how long it is.
+   Comments, blank lines and anything not KEY=... give 0. */
+static int LineKey(const char *line, const char **keyOut)
+{
+    const char *p = line, *k;
+    while (*p == ' ' || *p == '\t') p++;
+    k = p;
+    while ((*p >= 'A' && *p <= 'Z') || (*p >= 'a' && *p <= 'z') ||
+           (*p >= '0' && *p <= '9') || *p == '_') p++;
+    if (p == k || *p != '=') return 0;
+    *keyOut = k;
+    return (int)(p - k);
+}
+
+/* The value of a KEY=value line: a quoted value runs to its closing
+   quote; an unquoted one stops at a # that follows a space or tab. */
+static void LineValue(const char *line, int keyLen, const char *key, char *out, int outSize)
+{
+    const char *v = key + keyLen + 1;
+    int n = 0;
+    if (*v == '"' || *v == '\'') {
+        char q = *v++;
+        while (v[n] && v[n] != q) n++;
+    } else {
+        while (v[n] && v[n] != '\n' && v[n] != '\r') {
+            if (v[n] == '#' && n > 0 && (v[n - 1] == ' ' || v[n - 1] == '\t')) break;
+            n++;
+        }
+        while (n > 0 && (v[n - 1] == ' ' || v[n - 1] == '\t')) n--;
+    }
+    if (n >= outSize) n = outSize - 1;
+    memcpy(out, v, n);
+    out[n] = 0;
+    (void)line;
+}
+
+static BOOL confFound = FALSE;
+
+static void LoadConf(void)
+{
+    struct Setting *s;
+    static char line[LINE_SIZE];
+    const char *key;
+    int keyLen;
+    BOOL atStart = TRUE;
+
+    for (s = settings; s->key; s++) CopyStr(s->raw, s->def, RAW_SIZE);
+    confFound = (NameThere(fConf) && OpenLines(fConf)) ? TRUE : FALSE;
+    if (!confFound) return;
+    /* A line longer than the buffer comes in pieces; only the first piece
+       of a line can start a setting. */
+    while (GetLine(line, sizeof line)) {
+        int len = (int)strlen(line);
+        BOOL hadNl = (len > 0 && line[len - 1] == '\n') ? TRUE : FALSE;
+        if (atStart && (keyLen = LineKey(line, &key)) > 0) {
+            s = FindSetting(key, keyLen);
+            if (s) LineValue(line, keyLen, key, s->raw, RAW_SIZE);
+        }
+        atStart = hadNl;
+    }
+    CloseLines();
+}
+
+/* ---------------------------------------------------------------- */
+/* A setting <-> its widget                                          */
+/* ---------------------------------------------------------------- */
+static BOOL IsYes(const char *v)
+{
+    return (!strcmp(v, "yes") || !strcmp(v, "y") || !strcmp(v, "1") || !strcmp(v, "true")
+            || !strcmp(v, "on") || !strcmp(v, "YES") || !strcmp(v, "Yes")) ? TRUE : FALSE;
+}
+
+/* Is the token tok one of the entries in raw? (", " or " " separated) */
+static BOOL ListHas(const char *raw, const char *tok, const char *sep)
+{
+    char buf[RAW_SIZE];
+    char *p, *e;
+    BOOL comma = strchr(sep, ',') ? TRUE : FALSE;
+    CopyStr(buf, raw, sizeof buf);
+    p = buf;
+    while (*p) {
+        while (*p == ' ' || *p == ',' || (!comma && *p == '\t')) p++;
+        if (!*p) break;
+        e = p;
+        while (*e && (comma ? *e != ',' : (*e != ' ' && *e != '\t'))) e++;
+        {
+            char *t = e;
+            char c = *e;
+            while (t > p && (t[-1] == ' ' || t[-1] == '/')) t--;
+            *t = 0;
+            if (!strcmp(p, tok)) return TRUE;
+            *e = c;
+        }
+        p = e;
+    }
+    return FALSE;
+}
+
+static BOOL IsKnownToken(const struct Setting *s, const char *tok)
+{
+    int i;
+    for (i = 0; s->values[i]; i++) if (!strcmp(s->values[i], tok)) return TRUE;
+    return FALSE;
+}
+
+/* Works out the widget state the current raw value stands for. */
+static void SettingBaseline(struct Setting *s)
+{
+    int i;
+    long v;
+    switch (s->kind) {
+    case K_BOOL:
+        s->init = IsYes(s->raw);
+        break;
+    case K_CHOICE:
+        s->init = s->nvalues;            /* "keep as it is", unless it matches */
+        for (i = 0; i < s->nvalues; i++) if (!strcmp(s->values[i], s->raw)) s->init = i;
+        break;
+    case K_NUM:
+        if ((s->flags & SF_AUTOZERO) && !strcmp(s->raw, "auto")) v = 0;
+        else if (ParseLong(s->raw, &v)) v = (v + s->scale / 2) / s->scale;
+        else v = s->min;
+        if (v < s->min) v = s->min;
+        if (v > s->max) v = s->max;
+        s->init = v;
+        break;
+    case K_LIST:
+        s->init = 0;
+        for (i = 0; s->values[i] && i < MAX_LIST; i++)
+            if (ListHas(s->raw, s->values[i], s->sep)) s->init |= 1L << i;
+        break;
+    default:
+        s->init = 0;
+    }
+}
+
+/* The widget's state now, in the same terms as s->init. */
+static long SettingState(struct Setting *s)
+{
+    long v = 0;
+    int i;
+    switch (s->kind) {
+    case K_BOOL:   return V(s->obj) ? 1 : 0;
+    case K_CHOICE:
+    case K_NUM:    return V(s->obj);
+    case K_LIST:
+        for (i = 0; s->values[i] && i < MAX_LIST; i++)
+            if (V(s->box[i])) v |= 1L << i;
+        return v;
+    }
+    return 0;
+}
+
+static BOOL SettingChanged(struct Setting *s)
+{
+    if (!s->obj && s->kind != K_LIST) return FALSE;
+    if (s->kind == K_TEXT) return strcmp(T(s->obj), s->raw) ? TRUE : FALSE;
+    return SettingState(s) != s->init ? TRUE : FALSE;
+}
+
+/* The value to write for the widget's state. FALSE if it can't be written. */
+static BOOL SettingNewRaw(struct Setting *s, char *out, int outSize)
+{
+    long st;
+    int i;
+    char tok[RAW_SIZE], buf[RAW_SIZE];
+    out[0] = 0;
+    switch (s->kind) {
+    case K_BOOL:
+        return CopyStr(out, SettingState(s) ? "yes" : "no", outSize);
+    case K_CHOICE:
+        st = SettingState(s);
+        if (st < 0 || st >= s->nvalues) return CopyStr(out, s->raw, outSize);
+        return CopyStr(out, s->values[st], outSize);
+    case K_NUM:
+        st = SettingState(s);
+        if ((s->flags & SF_AUTOZERO) && st == 0) return CopyStr(out, "auto", outSize);
+        return AppendNum(out, st * s->scale, outSize);
+    case K_TEXT:
+        if ((s->flags & SF_EMPTYDEF) && !T(s->obj)[0]) return CopyStr(out, s->def, outSize);
+        return CopyStr(out, T(s->obj), outSize);
+    case K_LIST:
+        st = SettingState(s);
+        for (i = 0; s->values[i] && i < MAX_LIST; i++) {
+            if (!(st & (1L << i))) continue;
+            if (out[0] && !AppendStr(out, s->sep, outSize)) return FALSE;
+            if (!AppendStr(out, s->values[i], outSize)) return FALSE;
+        }
+        /* Entries this window doesn't offer are kept, after the others. */
+        {
+            BOOL comma = strchr(s->sep, ',') ? TRUE : FALSE;
+            char *p, *e;
+            CopyStr(buf, s->raw, sizeof buf);
+            p = buf;
+            while (*p) {
+                while (*p == ' ' || *p == ',') p++;
+                if (!*p) break;
+                e = p;
+                while (*e && (comma ? *e != ',' : *e != ' ')) e++;
+                i = (int)(e - p);
+                if (i >= (int)sizeof tok) i = sizeof tok - 1;
+                memcpy(tok, p, i);
+                tok[i] = 0;
+                while (i > 0 && (tok[i - 1] == ' ' || tok[i - 1] == '/')) tok[--i] = 0;
+                if (tok[0] && !IsKnownToken(s, tok)) {
+                    if (out[0] && !AppendStr(out, s->sep, outSize)) return FALSE;
+                    if (!AppendStr(out, tok, outSize)) return FALSE;
+                }
+                p = e;
+            }
+        }
+        return TRUE;
+    }
+    return CopyStr(out, s->raw, outSize);
+}
+
+/* ARTWORK_PACKS follows VARIANTS, as setup.sh does: a laced collection
+   built without its own pack is no different from the plain one. Packs
+   that aren't one of the five are kept. */
+static void DerivePacks(struct Setting *variants, struct Setting *packs, char *out, int outSize)
+{
+    static const char *const vv[] = { "aga", "ecs", "rtg", "aga-laced", "ecs-laced" };
+    static const char *const pp[] = { "AGA", "ECS", "RTG", "AGA_Laced", "ECS_Laced" };
+    char buf[RAW_SIZE], tok[64];
+    char *p, *e;
+    int i, n;
+    out[0] = 0;
+    for (i = 0; i < 5; i++) {
+        if (!ListHas(variants->newRaw, vv[i], " ")) continue;
+        if (out[0]) AppendStr(out, " ", outSize);
+        AppendStr(out, pp[i], outSize);
+    }
+    CopyStr(buf, packs->raw, sizeof buf);
+    p = buf;
+    while (*p) {
+        while (*p == ' ') p++;
+        if (!*p) break;
+        e = p;
+        while (*e && *e != ' ') e++;
+        n = (int)(e - p);
+        if (n >= (int)sizeof tok) n = sizeof tok - 1;
+        memcpy(tok, p, n);
+        tok[n] = 0;
+        for (i = 0; i < 5; i++) if (!strcmp(tok, pp[i])) break;
+        if (i == 5) {
+            if (out[0]) AppendStr(out, " ", outSize);
+            AppendStr(out, tok, outSize);
+        }
+        p = e;
+    }
+}
+
+static BOOL AnySettingChanged(void)
+{
+    struct Setting *s;
+    for (s = settings; s->key; s++) if (s->page != PG_NONE && SettingChanged(s)) return TRUE;
+    return FALSE;
+}
+
+/* ---------------------------------------------------------------- */
+/* Writing retroplay.conf                                            */
+/* ---------------------------------------------------------------- */
+static BOOL IsNumberText(const char *v)
+{
+    long dummy;
+    return ParseLong(v, &dummy);
+}
+
+static void ConfLine(const struct Setting *s, char *out, int outSize)
+{
+    CopyStr(out, s->key, outSize);
+    AppendStr(out, "=", outSize);
+    if (s->kind == K_NUM && IsNumberText(s->newRaw)) {
+        AppendStr(out, s->newRaw, outSize);
+    } else {
+        AppendStr(out, "\"", outSize);
+        AppendStr(out, s->newRaw, outSize);
+        AppendStr(out, "\"", outSize);
+    }
+    AppendStr(out, "\n", outSize);
+}
+
+/* Saves the changed settings into the whdsync folder's retroplay.conf. Every other
+   line - comments, settings this window doesn't show, your own notes - is
+   kept exactly as it was; a changed setting's line is replaced where it
+   stands, and one the file doesn't have yet is added at the end. The
+   previous file is kept as retroplay.conf.bak. */
+static void ShowConfNote(void);
+static BOOL OtherForPi(void);
+
+static BOOL SaveConf(void)
+{
+    struct Setting *s, *variants = NULL, *packs = NULL;
+    BPTR out;
+    BOOL in;
+    static char line[LINE_SIZE], newLine[LINE_SIZE + 32], msg[LINE_SIZE];
+    const char *key;
+    int keyLen, changed = 0, len;
+    BOOL ok = TRUE, atStart = TRUE, lastHadNl = TRUE, skipRest = FALSE, header = FALSE;
+    BOOL hadNl, replaced;
+
+    if (!OtherForPi()) return FALSE;
+    for (s = settings; s->key; s++) {
+        s->dirty = s->written = FALSE;
+        s->newRaw[0] = 0;
+        if (!strcmp(s->key, "VARIANTS")) variants = s;
+        if (!strcmp(s->key, "ARTWORK_PACKS")) packs = s;
+        if (s->page == PG_NONE || !SettingChanged(s)) continue;
+        if (!SettingNewRaw(s, s->newRaw, RAW_SIZE)) {
+            AddLog2("Not saved - this value is too long: ", s->key);
+            return FALSE;
+        }
+        if (s->kind == K_TEXT && !IsSafeFieldText(s->newRaw)) {
+            CopyStr(msg, "This setting holds a character that can't go into\n"
+                         "retroplay.conf:\n\n   ", sizeof msg);
+            AppendStr(msg, s->label, sizeof msg);
+            AppendStr(msg, "\n\nUse letters, digits, spaces and / . _ - + , : = @ % ~", sizeof msg);
+            Ask("_OK", msg);
+            return FALSE;
+        }
+        if (s->kind == K_LIST && !s->newRaw[0]) {
+            CopyStr(msg, "Tick at least one entry for:\n\n   ", sizeof msg);
+            AppendStr(msg, s->label, sizeof msg);
+            Ask("_OK", msg);
+            return FALSE;
+        }
+        s->dirty = TRUE;
+        changed++;
+    }
+    if (variants && packs && variants->dirty) {
+        DerivePacks(variants, packs, packs->newRaw, RAW_SIZE);
+        if (strcmp(packs->newRaw, packs->raw)) packs->dirty = TRUE;
+    }
+    if (changed == 0) {
+        AddLog("Settings: nothing has changed, so retroplay.conf was left as it is.");
+        SetStatus("Nothing had changed, so retroplay.conf was left as it is.");
+        return TRUE;
     }
 
-    /* Say where commands go and where collections are copied from, so a
-       wrong setting is visible before anything is run. */
-    AppendLog("Pi command prefix (PI_EXEC_PREFIX): \"" PI_EXEC_PREFIX "\"");
-    AppendLog("Pi build folder  (PI_BUILD_SOURCE): " PI_BUILD_SOURCE);
-    AppendLog("If either is wrong, edit the two #defines at the top of the source.");
-    AppendLog("Ready. Choose options and press Execute.");
-
-    while (!done) {
-        Wait(1L << win->UserPort->mp_SigBit);
-
-        while ((imsg = GT_GetIMsg(win->UserPort))) {
-            switch (imsg->Class) {
-                case IDCMP_CLOSEWINDOW:
-                    done = TRUE;
-                    break;
-
-                case IDCMP_REFRESHWINDOW:
-                    GT_BeginRefresh(win);
-                    GT_EndRefresh(win, TRUE);
-                    break;
-
-                case IDCMP_GADGETUP: {
-                    struct Gadget *g = (struct Gadget *)imsg->IAddress;
-                    switch (g->GadgetID) {
-                        case GID_ACT_AUTO: case GID_ACT_UPDATE: case GID_ACT_EXTRACT:
-                        case GID_ACT_MERGE: case GID_ACT_SORT: case GID_ACT_QUICK:
-                        case GID_ACT_STATUS: case GID_ACT_DOCTOR:
-                            EnforceGroup(actionGroup, g->GadgetID);
-                            break;
-                        case GID_SET_ECS: case GID_SET_AGA: case GID_SET_RTG:
-                        case GID_SET_ECSLACED: case GID_SET_AGALACED:
-                            EnforceGroup(setGroup, g->GadgetID);
-                            break;
-                        case GID_FS_FFS: case GID_FS_PFS:
-                            EnforceGroup(fsGroup, g->GadgetID);
-                            break;
-                        case GID_EXECUTE:
-                            BuildAndRunCommand();
-                            break;
-                        case GID_QUIT:
-                            done = TRUE;
-                            break;
-                    }
+    if (!NameThere(fConfNew)) {
+        Ask("_OK", "retroplay.conf is on the Pi's drive, which is not\n"
+                       "mounted on this Amiga. Press \"Mount Pi\" first.");
+        return FALSE;
+    }
+    out = Open((STRPTR)fConfNew, MODE_NEWFILE);
+    if (!out) {
+        Ask("_OK", "Could not write retroplay.conf in the whdsync folder.\n"
+                       "Is it write-protected?");
+        return FALSE;
+    }
+    in = OpenLines(fConf);
+    if (in) {
+        /* Every line is copied as it is, except the line of a changed
+           setting, which is replaced where it stands. A line
+           longer than the buffer comes in pieces: only a first piece can
+           start a setting, and the rest of a replaced line is dropped. */
+        while (GetLine(line, sizeof line)) {
+            len = (int)strlen(line);
+            hadNl = (len > 0 && line[len - 1] == '\n') ? TRUE : FALSE;
+            if (skipRest) {
+                if (hadNl) skipRest = FALSE;
+                atStart = hadNl;
+                continue;
+            }
+            replaced = FALSE;
+            if (atStart && (keyLen = LineKey(line, &key)) > 0) {
+                for (s = settings; s->key; s++) {
+                    if (!s->dirty) continue;
+                    if ((int)strlen(s->key) != keyLen || strncmp(s->key, key, keyLen)) continue;
+                    /* Every copy of the key is replaced: lib.sh would use
+                       the last one, so they must all agree. */
+                    ConfLine(s, newLine, sizeof newLine);
+                    if (!PutText(out, newLine)) ok = FALSE;
+                    s->written = TRUE;
+                    replaced = TRUE;
                     break;
                 }
             }
-            GT_ReplyIMsg(imsg);
+            if (replaced) {
+                if (!hadNl) skipRest = TRUE;
+                lastHadNl = TRUE;
+            } else {
+                if (!PutText(out, line)) ok = FALSE;
+                lastHadNl = hadNl;
+            }
+            atStart = hadNl;
+        }
+        CloseLines();
+        if (!lastHadNl && !PutText(out, "\n")) ok = FALSE;
+    }
+    /* Settings the file didn't have yet go at the end. */
+    for (s = settings; s->key; s++) {
+        if (!s->dirty || s->written) continue;
+        if (!header) {
+            if (!PutText(out, "\n# Set with A314RetroplayGUI\n")) ok = FALSE;
+            header = TRUE;
+        }
+        ConfLine(s, newLine, sizeof newLine);
+        if (!PutText(out, newLine)) ok = FALSE;
+    }
+    if (!CloseOK(out)) ok = FALSE;
+    if (!ok) {
+        DeleteFile((STRPTR)fConfNew);
+        Ask("_OK", "Writing retroplay.conf failed part-way (is the disk full?).\n"
+                       "The settings file was left as it was.");
+        return FALSE;
+    }
+    /* Swap the new file in, keeping the old one as .bak. */
+    DeleteFile((STRPTR)fConfBak);
+    if (in) Rename((STRPTR)fConf, (STRPTR)fConfBak);
+    if (!Rename((STRPTR)fConfNew, (STRPTR)fConf)) {
+        if (in) Rename((STRPTR)fConfBak, (STRPTR)fConf);
+        DeleteFile((STRPTR)fConfNew);
+        Ask("_OK", "Could not put the new retroplay.conf in place.\n"
+                       "The old one is unchanged.");
+        return FALSE;
+    }
+    /* What is on disk now is the new starting point. */
+    for (s = settings; s->key; s++) {
+        if (!s->dirty) continue;
+        CopyStr(s->raw, s->newRaw, RAW_SIZE);
+        /* A field left empty for its default now shows the default. */
+        if (s->kind == K_TEXT && s->obj) SetT(s->obj, s->raw);
+        if (s->page != PG_NONE) s->init = SettingState(s);
+    }
+    confFound = TRUE;
+    CopyStr(msg, "Settings: saved ", sizeof msg);
+    AppendNum(msg, changed, sizeof msg);
+    AppendStr(msg, changed == 1 ? " change" : " changes", sizeof msg);
+    if (packs && packs->dirty) AppendStr(msg, " (and ARTWORK_PACKS, to match)", sizeof msg);
+    AppendStr(msg, " to retroplay.conf.", sizeof msg);
+    AddLog(msg);
+    AddLog(in ? "The previous file is kept as retroplay.conf.bak."
+              : "It is a new file, holding only what you changed.");
+    ShowConfNote();
+    return TRUE;
+}
+
+/* ================================================================== */
+/* The window's own preferences                                        */
+/* ================================================================== */
+/* Remembered between sessions in this program's folder */
+static char prefPiCmd[64]          = "pi";
+static char prefDrive[36]          = "PI0:";
+static char prefPiHome[PATH_SIZE]  = "/home/pi";
+static char prefPiScripts[PATH_SIZE] = "whdsync";
+static char prefBase[PATH_SIZE]    = "PROGDIR:";
+static char prefBuild[PATH_SIZE]   = "";
+static char prefCopyDest[PATH_SIZE] = "";
+static long prefMode = 0, prefSimple = 0, prefCopyAfter = 0, prefCopyMode = 0, prefCopyVariant = 0;
+static BOOL prefsFound = FALSE;
+
+static char prefCopySkip[80] = "";            /* folders not to copy */
+
+/* The folder retroplay.conf is in, and the paths made from it */
+static char confBase[PATH_SIZE] = "";
+
+static void SetConfPaths(void)
+{
+    const char *b = prefBase[0] ? prefBase : "PROGDIR:";
+    CopyStr(confBase, prefBase, sizeof confBase);
+    if (!v36 && !strncmp(b, "PROGDIR:", 8)) b += 8;     /* 1.3: the current drawer */
+    JoinPath(b, N_CONF, fConf, sizeof fConf);
+    JoinPath(b, N_CONFNEW, fConfNew, sizeof fConfNew);
+    JoinPath(b, N_CONFBAK, fConfBak, sizeof fConfBak);
+}
+
+/* Up to 0.9 there was one line for the scripts, /home/pi/whdsync. Now that is
+   the Pi folder /home/pi, and whdsync in it. */
+static void SplitOldFolder(void)
+{
+    static char old[PATH_SIZE];
+    char *p;
+    CopyStr(old, prefPiScripts, sizeof old);
+    if (strncmp(old, "/home/", 6)) return;              /* elsewhere: a full path still works */
+    p = strchr(old + 6, '/');
+    if (p) *p++ = 0;
+    CopyStr(prefPiHome, old, sizeof prefPiHome);
+    CopyStr(prefPiScripts, p ? p : "", sizeof prefPiScripts);
+}
+
+static void LoadPrefs(void)
+{
+    BOOL hasHome = FALSE;
+    static char line[LINE_SIZE];
+    char *eq;
+    long v;
+    if (!OpenLines(fPrefs)) return;
+    prefsFound = TRUE;
+    while (GetLine(line, sizeof line)) {
+        int len = (int)strlen(line);
+        while (len > 0 && (line[len - 1] == '\n' || line[len - 1] == '\r')) line[--len] = 0;
+        eq = strchr(line, '=');
+        if (!eq) continue;
+        *eq++ = 0;
+        if (!strcmp(line, "PI_COMMAND")) CopyStr(prefPiCmd, eq, sizeof prefPiCmd);
+        else if (!strcmp(line, "PI_DRIVE")) CopyStr(prefDrive, eq, sizeof prefDrive);
+        else if (!strcmp(line, "PI_HOME")) { CopyStr(prefPiHome, eq, PATH_SIZE); hasHome = TRUE; }
+        else if (!strcmp(line, "PI_SCRIPTS")) CopyStr(prefPiScripts, eq, PATH_SIZE);
+        else if (!strcmp(line, "AMIGA_BASE")) CopyStr(prefBase, eq, PATH_SIZE);
+        else if (!strcmp(line, "AMIGA_BUILD")) CopyStr(prefBuild, eq, PATH_SIZE);
+        else if (!strcmp(line, "COPY_SKIP")) CopyStr(prefCopySkip, eq, sizeof prefCopySkip);
+        else if (!strcmp(line, "COPY_DEST")) CopyStr(prefCopyDest, eq, PATH_SIZE);
+        else if (ParseLong(eq, &v)) {
+            if (!strcmp(line, "MODE")) prefMode = v ? 1 : 0;
+            else if (!strcmp(line, "SIMPLE")) prefSimple = (v >= 0 && v <= 3) ? v : 0;
+            else if (!strcmp(line, "COPY_AFTER")) prefCopyAfter = v ? 1 : 0;
+            else if (!strcmp(line, "COPY_MODE")) prefCopyMode = v ? 1 : 0;
+            else if (!strcmp(line, "COPY_VARIANT")) prefCopyVariant = (v >= 0 && v <= 4) ? v : 0;
         }
     }
+    CloseLines();
+    if (!hasHome) SplitOldFolder();
+}
 
-    CleanupGUI();
+/* Is this folder in COPY_SKIP, "Languages,AGA"? */
+static BOOL Skipped(const char *name)
+{
+    const char *p = prefCopySkip;
+    int n = (int)strlen(name);
+    while ((p = strstr(p, name)) != NULL) {
+        if ((p == prefCopySkip || p[-1] == ',') && (p[n] == ',' || !p[n])) return TRUE;
+        p += n;
+    }
+    return FALSE;
+}
+
+static BOOL PutPref(BPTR fh, const char *key, const char *value)
+{
+    static char line[LINE_SIZE];
+    CopyStr(line, key, sizeof line);
+    AppendStr(line, "=", sizeof line);
+    AppendStr(line, value, sizeof line);
+    AppendStr(line, "\n", sizeof line);
+    return PutText(fh, line);
+}
+
+static BOOL PutPrefNum(BPTR fh, const char *key, long value)
+{
+    char num[16];
+    num[0] = 0;
+    AppendNum(num, value, sizeof num);
+    return PutPref(fh, key, num);
+}
+
+static BOOL SavePrefs(void)
+{
+    BPTR fh = Open((STRPTR)fPrefs, MODE_NEWFILE);
+    BOOL ok;
+    int i;
+    if (!fh) return FALSE;
+    ok = PutPref(fh, "PI_COMMAND", T(strPiCmd));
+    ok = PutPref(fh, "PI_DRIVE", T(strDrive)) && ok;
+    ok = PutPref(fh, "PI_HOME", T(strPiHome)) && ok;
+    ok = PutPref(fh, "PI_SCRIPTS", T(strPiScripts)) && ok;
+    ok = PutPref(fh, "AMIGA_BASE", T(strBase)) && ok;
+    ok = PutPref(fh, "AMIGA_BUILD", T(strBuild)) && ok;
+    ok = PutPref(fh, "COPY_DEST", T(strCopyDest)) && ok;
+    prefCopySkip[0] = 0;
+    for (i = 0; i < N_DIRS; i++) {
+        if (V(chkDir[i])) continue;
+        if (prefCopySkip[0]) AppendStr(prefCopySkip, ",", sizeof prefCopySkip);
+        AppendStr(prefCopySkip, dirNames[i], sizeof prefCopySkip);
+    }
+    ok = PutPref(fh, "COPY_SKIP", prefCopySkip) && ok;
+    ok = PutPrefNum(fh, "MODE", (long)(advanced ? 1 : 0)) && ok;
+    ok = PutPrefNum(fh, "SIMPLE", V(rdSimple)) && ok;
+    ok = PutPrefNum(fh, "COPY_AFTER", V(chkCopyAfter)) && ok;
+    ok = PutPrefNum(fh, "COPY_MODE", V(cyCopyMode)) && ok;
+    ok = PutPrefNum(fh, "COPY_VARIANT", V(cyCopyVariant)) && ok;
+    if (!CloseOK(fh)) ok = FALSE;
+    return ok;
+}
+
+/* ================================================================== */
+/* Building the command line                                           */
+/* ================================================================== */
+/* Appends to cmd; on overflow ok goes FALSE (checked by the caller). */
+#define ADD(s)     (ok = AppendStr(cmd, (s), size) && ok)
+#define ADDNUM(n)  (ok = AppendNum(cmd, (n), size) && ok)
+
+/* The folder on the Pi that holds the scripts: "whdsync" is in the Pi folder,
+   anything starting with / is a full path of its own. NULL if fine, or why
+   not. */
+static const char *ScriptsPath(char *out, int size)
+{
+    const char *home = T(strPiHome), *dir = T(strPiScripts);
+    while (*dir == ' ') dir++;
+    if (dir[0] == '/') return CopyStr(out, dir, size) ? NULL : "The scripts folder on the Set-up page is too long.";
+    if (home[0] != '/')
+        return "The Pi folder on the Set-up page has to be the full path\n"
+               "on the Pi, starting with /, for example /home/pi";
+    if (!dir[0]) return CopyStr(out, home, size) ? NULL : "The Pi folder on the Set-up page is too long.";
+    return JoinPath(home, dir, out, size) ? NULL : "The scripts folder on the Set-up page is too long.";
+}
+
+/* "<pi command> python3 <scripts>/a314_run.py <script>" - the path quoted
+   when the folder has spaces. */
+static BOOL CommandStart(char *cmd, int size, const char *script, char *why, int whySize)
+{
+    BOOL ok = TRUE;
+    static char path[PATH_SIZE], dir[PATH_SIZE];
+    const char *pic = T(strPiCmd), *bad;
+    cmd[0] = 0;
+    if (!pic[0]) {
+        CopyStr(why, "Set the Pi command on the Set-up page first.\n"
+                     "With the A314 software it is: pi", whySize);
+        return FALSE;
+    }
+    bad = ScriptsPath(dir, sizeof dir);
+    if (bad) { CopyStr(why, bad, whySize); return FALSE; }
+    if (!IsSafeFieldText(pic) || !IsSafeFieldText(dir)) {
+        CopyStr(why, "The Pi command or a Pi folder on the Set-up page\n"
+                     "holds a character that can't go into a command line.\n\n"
+                     "Use letters, digits, spaces and / . _ - + , : = @ % ~", whySize);
+        return FALSE;
+    }
+    if (!JoinPath(dir, RUNNER, path, sizeof path)) {
+        CopyStr(why, "The scripts folder on the Set-up page is too long.", whySize);
+        return FALSE;
+    }
+    ADD(pic);
+    ADD(" python3 ");
+    if (strchr(path, ' ')) { ADD("\""); ADD(path); ADD("\""); }
+    else ADD(path);
+    ADD(" ");
+    ADD(script);
+    return ok;
+}
+
+/* The task chosen on the Task page and its options, as start.sh takes them. */
+static BOOL BuildAdvanced(char *cmd, int size, char *why, int whySize)
+{
+    BOOL ok;
+    long task = V(rdTask);
+    long tbit = TB(task), v;
+    const char *t;
+
+    ok = CommandStart(cmd, size, "start.sh", why, whySize);
+    if (!ok) return FALSE;
+
+    switch (task) {
+    case T_SYNC:    ADD(" --sync"); break;
+    case T_PLAN:    ADD(" --plan"); break;
+    case T_PREVIEW: ADD(" --preview-new"); break;
+    case T_REBUILD: ADD(" --rebuild"); break;
+    case T_UPDATE:  ADD(" --update"); break;
+    case T_EXTRACT: ADD(" --extract"); break;
+    case T_MERGE:   ADD(" --merge"); break;
+    case T_SORT:    ADD(" --sort"); break;
+    }
+
+    if (tbit & MASK_VARIANT) {
+        switch (V(cyVariant)) {
+        case 1: ADD(" --aga"); break;
+        case 2: ADD(" --ecs"); break;
+        case 3: ADD(" --rtg"); break;
+        case 4: ADD(" --aga-laced"); break;
+        case 5: ADD(" --ecs-laced"); break;
+        }
+    }
+    if ((tbit & optMask[O_SKIPUPDATE]) && V(chkOpt[O_SKIPUPDATE])) ADD(" --skip-update");
+    if ((tbit & optMask[O_CLEAN]) && V(chkOpt[O_CLEAN])) ADD(" --clean");
+    if ((tbit & optMask[O_FORCE]) && V(chkOpt[O_FORCE])) ADD(" --force");
+    if ((tbit & optMask[O_REFRESH]) && V(chkOpt[O_REFRESH])) {
+        ADD(" --refresh-artwork");
+    } else if ((tbit & optMask[O_ONLYMISSING]) && V(chkOpt[O_ONLYMISSING])) {
+        ADD(" --only-missing");
+    }
+    if ((tbit & optMask[O_NONAMES]) && V(chkOpt[O_NONAMES])) ADD(" --no-amiga-names");
+    if ((tbit & optMask[O_SKIPCHK]) && V(chkOpt[O_SKIPCHK])) ADD(" --skipchk");
+    if ((tbit & optMask[O_SKIPVSORT]) && V(chkOpt[O_SKIPVSORT])) ADD(" --skip-variant-sort");
+
+    if (tbit & MASK_FS) {
+        v = V(cyFs);
+        if (v == 1) ADD(" --pfs");
+        else if (v == 2) ADD(" --ffs");
+    }
+    if (tbit & MASK_DETOX) {
+        v = V(cyDetox);
+        if (v == 1 && task != T_SORT) ADD(" --detox");
+        else if (v == 2) ADD(" --no-detox");
+    }
+    if (tbit & MASK_ART) {
+        v = V(cyArt);
+        if (v > 0) { ADD(" --art "); ADD(vOrder[v - 1]); }
+        v = V(cyDemoArt);
+        if (v > 0) { ADD(" --demo-art "); ADD(vOrder[v - 1]); }
+    }
+    if (tbit & MASK_JOBS) {
+        v = V(slJobs);
+        if (v > 0) { ADD(" --jobs "); ADDNUM(v); }
+    }
+    if (tbit & MASK_DEST) {
+        t = T(strDest);
+        if (t[0]) {
+            if (!IsSafeFieldText(t) || strchr(t, ' ')) {
+                CopyStr(why, "\"Build into\" must be a Pi folder without spaces, using\n"
+                             "letters, digits and / . _ - + , : = @ % ~", whySize);
+                return FALSE;
+            }
+            ADD(" --dest ");
+            ADD(t);
+        }
+    }
+    if (V(chkOpt[O_DEBUG])) ADD(" --debug");
+    if (!ok) CopyStr(why, "The command line is too long.", whySize);
+    return ok;
+}
+
+static BOOL BuildSimple(char *cmd, int size, char *why, int whySize)
+{
+    long v = V(rdSimple);
+    if (v < 0 || v > 3) v = 0;
+    return CommandStart(cmd, size, simpleScripts[v], why, whySize);
+}
+
+/* One of start.sh's own commands: --status, --check-server and the like. */
+static BOOL BuildInfo(char *cmd, int size, const char *option, char *why, int whySize)
+{
+    BOOL ok = CommandStart(cmd, size, "start.sh", why, whySize);
+    if (!ok) return FALSE;
+    ADD(" ");
+    ADD(option);
+    if (!ok) CopyStr(why, "The command line is too long.", whySize);
+    return ok;
+}
+
+/* Ends whatever run is going on the Pi, by another way than its console. */
+static BOOL BuildStop(char *cmd, int size)
+{
+    static char why[LINE_SIZE];
+    return CommandStart(cmd, size, "--stop", why, sizeof why);
+}
+
+#undef ADD
+#undef ADDNUM
+
+/* ================================================================== */
+/* Paths on the Amiga side                                             */
+/* ================================================================== */
+static void BaseFolder(char *out, int size)
+{
+    const char *b = prefBase[0] ? prefBase : "PROGDIR:";      /* what the Set-up page edits */
+    if (!v36 && !strncmp(b, "PROGDIR:", 8)) b += 8;     /* 1.3: the current drawer */
+    CopyStr(out, b, size);
+}
+
+static BOOL BuildFolder(char *out, int size)
+{
+    static char base[PATH_SIZE];
+    if (T(strBuild)[0]) return CopyStr(out, T(strBuild), size);
+    BaseFolder(base, sizeof base);
+    return JoinPath(base, "build", out, size);
+}
+
+static struct FileInfoBlock *NewFib(void)
+{
+    return (struct FileInfoBlock *)AllocMem(sizeof(struct FileInfoBlock), MEMF_PUBLIC);
+}
+
+static void FreeFib(struct FileInfoBlock *fib) { if (fib) FreeMem(fib, sizeof *fib); }
+
+static BOOL IsDrawer(const char *path)
+{
+    BPTR lock = NameThere(path) ? Lock((STRPTR)path, ACCESS_READ) : 0;
+    struct FileInfoBlock *fib;
+    BOOL dir = FALSE;
+    if (!lock) return FALSE;
+    fib = NewFib();
+    if (fib && Examine(lock, fib) && fib->fib_DirEntryType > 0) dir = TRUE;
+    FreeFib(fib);
+    UnLock(lock);
+    return dir;
+}
+
+/* The last-run record all.sh writes (.retroplay/last_run in the whdsync
+   folder): its time, exit code and one-line result. FALSE if unreadable. */
+static BOOL ReadLastRun(char *timeOut, int timeSize, long *code, char *result, int resultSize)
+{
+    static char path[PATH_SIZE], base[PATH_SIZE], line[LINE_SIZE];
+    BOOL any = FALSE;
+    timeOut[0] = 0;
+    if (result) result[0] = 0;
+    *code = -1;
+    BaseFolder(base, sizeof base);
+    if (!JoinPath(base, ".retroplay/last_run", path, sizeof path)) return FALSE;
+    if (!NameThere(path) || !OpenLines(path)) return FALSE;
+    while (GetLine(line, sizeof line)) {
+        int len = (int)strlen(line);
+        while (len > 0 && (line[len - 1] == '\n' || line[len - 1] == '\r')) line[--len] = 0;
+        if (!strncmp(line, "time=", 5)) { CopyStr(timeOut, line + 5, timeSize); any = TRUE; }
+        else if (!strncmp(line, "code=", 5)) ParseLong(line + 5, code);
+        else if (result && !strncmp(line, "result=", 7)) CopyStr(result, line + 7, resultSize);
+    }
+    CloseLines();
+    return any;
+}
+
+/* ================================================================== */
+/* Copying the games to the Amiga                                      */
+/* ================================================================== */
+static int runState = 0;          /* 0 idle, 1 a run on the Pi, 2 copying */
+static BOOL stopAsked = FALSE;
+static void UpdateButtons(void);
+
+static long cpChecked, cpCopied, cpSkipped, cpFailed;
+static BPTR cpLog = 0;
+static UBYTE *cpBuf = NULL;
+
+static void CopyLogLine(const char *what, const char *path)
+{
+    if (!cpLog) cpLog = Open((STRPTR)fCopyLog, MODE_NEWFILE);
+    if (cpLog) { PutText(cpLog, what); PutText(cpLog, path); PutText(cpLog, "\n"); }
+    AddLog2(what, path);
+}
+
+static BOOL HasIllegalChars(const char *name)
+{
+    for (; *name; name++) {
+        unsigned char c = (unsigned char)*name;
+        if (c == ':' || c == '/' || c < 32 || c == 127) return TRUE;
+    }
+    return FALSE;
+}
+
+static BOOL IsNewer(const struct DateStamp *a, const struct DateStamp *b)
+{
+    if (a->ds_Days != b->ds_Days) return a->ds_Days > b->ds_Days ? TRUE : FALSE;
+    if (a->ds_Minute != b->ds_Minute) return a->ds_Minute > b->ds_Minute ? TRUE : FALSE;
+    return a->ds_Tick > b->ds_Tick ? TRUE : FALSE;
+}
+
+/* How far a copy is, told by the drawers named by one letter (WHDLoad/Games/A):
+   they are few enough to be counted first. */
+static long cpUnits, cpUnit;
+
+/* Keeps the window alive during a copy, and notices Stop. */
+static void Pump(void)
+{
+    static char line[LINE_SIZE];
+    if ((cpChecked & 7) == 0) {
+        CopyStr(line, "Copying to this Amiga: ", sizeof line);
+        AppendNum(line, cpCopied, sizeof line);
+        AppendStr(line, " done, ", sizeof line);
+        AppendNum(line, cpChecked, sizeof line);
+        AppendStr(line, " checked", sizeof line);
+        SetStatusBar(line, cpUnits > 0 ? (int)((cpUnit > 0 ? cpUnit - 1 : 0) * 100 / cpUnits) : BAR_BUSY);
+    }
+    HandleEvents(FALSE);
+}
+
+/* n characters that name a folder not ticked under "Folders to copy", or
+   its icon */
+static BOOL DirOff(const char *s, int n)
+{
+    int i, k;
+    if (n > 5 && (s[n - 5] == '.') && (s[n - 4] | 32) == 'i' && (s[n - 3] | 32) == 'n' && (s[n - 2] | 32) == 'f' && (s[n - 1] | 32) == 'o') n -= 5;
+    for (i = 0; i < N_DIRS; i++) {
+        if (V(chkDir[i]) || (int)strlen(dirNames[i]) != n) continue;
+        for (k = 0; k < n && (s[k] | 32) == (dirNames[i][k] | 32); k++) ;
+        if (k == n) return TRUE;
+    }
+    return FALSE;
+}
+
+/* rel is a path inside the collection. The choice is about WHDLoad/AGA, and
+   about WHDLoad/Languages/German/AGA likewise; not about a game called AGA. */
+static BOOL LeftOut(const char *rel)
+{
+    static const char top[] = "WHDLoad/", lang[] = "Languages/";
+    const char *e;
+    int i;
+    for (i = 0; top[i]; i++) if ((rel[i] | 32) != (top[i] | 32)) return FALSE;
+    rel += i;
+    e = strchr(rel, '/');
+    if (!e) return DirOff(rel, (int)strlen(rel));
+    for (i = 0; lang[i]; i++) if ((rel[i] | 32) != (lang[i] | 32)) return FALSE;
+    e = strchr(rel + i, '/');
+    return (e && !strchr(e + 1, '/')) ? DirOff(e + 1, (int)strlen(e + 1)) : FALSE;
+}
+
+static BOOL IsUnit(const char *name)
+{
+    return (name[0] && !name[1]) || (name[0] == '0' && strlen(name) <= 3) ? TRUE : FALSE;
+}
+
+/* One file: written to a temporary name in the same drawer first, and only
+   renamed over the old one once it is complete - an interrupted copy never
+   leaves a half-written game file behind. Date, protection bits and
+   comment are carried across, as Copy CLONE would. */
+static BOOL CopyOneFile(const char *src, const char *dst, const char *dstDir,
+                        struct FileInfoBlock *fib)
+{
+    static char tmp[PATH_SIZE];
+    BPTR in, out;
+    LONG n;
+    BOOL ok = TRUE;
+    if (!JoinPath(dstDir, TEMP_NAME, tmp, sizeof tmp)) return FALSE;
+    in = Open((STRPTR)src, MODE_OLDFILE);
+    if (!in) return FALSE;
+    out = Open((STRPTR)tmp, MODE_NEWFILE);
+    if (!out) { Close(in); return FALSE; }
+    while ((n = Read(in, cpBuf, COPY_BUF)) > 0) {
+        if (Write(out, cpBuf, n) != n) { ok = FALSE; break; }
+        HandleEvents(FALSE);
+    }
+    if (n < 0) ok = FALSE;
+    Close(in);
+    if (!CloseOK(out)) ok = FALSE;
+    if (ok) {
+        SetProtection((STRPTR)dst, 0);       /* a delete-protected old copy */
+        DeleteFile((STRPTR)dst);
+        if (!Rename((STRPTR)tmp, (STRPTR)dst)) ok = FALSE;
+    }
+    if (!ok) { DeleteFile((STRPTR)tmp); return FALSE; }
+    DateFile(dst, &fib->fib_Date);
+    SetProtection((STRPTR)dst, fib->fib_Protection);
+    if (fib->fib_Comment[0]) SetComment((STRPTR)dst, (STRPTR)fib->fib_Comment);
+    return TRUE;
+}
+
+/* Copies a file when the Amiga has no copy of it, or an older one. */
+static void CopyIfNewer(const char *src, const char *dst, const char *dstDir,
+                        struct FileInfoBlock *srcFib)
+{
+    BPTR lock = Lock((STRPTR)dst, ACCESS_READ);
+    BOOL need = TRUE;
+    if (lock) {
+        struct FileInfoBlock *fib = NewFib();
+        if (fib && Examine(lock, fib)) {
+            if (fib->fib_DirEntryType > 0) need = FALSE;      /* a drawer there */
+            else need = IsNewer(&srcFib->fib_Date, &fib->fib_Date);
+        }
+        FreeFib(fib);
+        UnLock(lock);
+    }
+    if (!need) return;
+    if (CopyOneFile(src, dst, dstDir, srcFib)) cpCopied++;
+    else { cpFailed++; CopyLogLine("COULD NOT COPY: ", src); }
+}
+
+static BOOL EnsureDrawer(const char *path)
+{
+    BPTR lock;
+    if (IsDrawer(path)) return TRUE;
+    lock = CreateDir((STRPTR)path);
+    if (!lock) return FALSE;
+    UnLock(lock);
+    return TRUE;
+}
+
+/* Walks a drawer tree and copies it. The drawers still open are kept in a
+   list in memory instead of on the stack, which is only 4 KB on 1.3. */
+#define MAX_DEPTH 40
+struct Level { BPTR lock; struct FileInfoBlock *fib; int srcLen, dstLen; };
+
+static BOOL OpenLevel(struct Level *l, const char *src)
+{
+    l->fib = NewFib();
+    l->lock = l->fib ? Lock((STRPTR)src, ACCESS_READ) : 0;
+    if (l->lock && Examine(l->lock, l->fib) && l->fib->fib_DirEntryType > 0) return TRUE;
+    if (l->lock) UnLock(l->lock);
+    FreeFib(l->fib);
+    cpFailed++;
+    CopyLogLine("COULD NOT READ: ", src);
+    return FALSE;
+}
+
+/* counting: only counts the drawers named by one letter, and copies nothing */
+static void CopyTree(const char *srcTop, const char *dstTop, BOOL counting)
+{
+    static char src[PATH_SIZE], dst[PATH_SIZE], from[PATH_SIZE], to[PATH_SIZE];
+    struct Level *lev = (struct Level *)AllocMem(MAX_DEPTH * sizeof *lev, MEMF_PUBLIC);
+    int d = 0, unitAt = 0, skip = (int)strlen(srcTop);
+    if (!lev) { cpFailed++; CopyLogLine("OUT OF MEMORY at: ", srcTop); return; }
+    CopyStr(src, srcTop, sizeof src);
+    CopyStr(dst, dstTop, sizeof dst);
+    if (skip && srcTop[skip - 1] != ':' && srcTop[skip - 1] != '/') skip++;
+    if (OpenLevel(&lev[0], src)) d = 1;
+    while (d > 0) {
+        struct Level *l = &lev[d - 1];
+        const char *name = (const char *)l->fib->fib_FileName;
+        if (stopAsked || !ExNext(l->lock, l->fib)) {
+            UnLock(l->lock);
+            FreeFib(l->fib);
+            if (--d > 0) { src[lev[d].srcLen] = 0; dst[lev[d].dstLen] = 0; }
+            if (d <= unitAt) unitAt = 0;
+            continue;
+        }
+        if (!strcmp(name, TEMP_NAME)) continue;
+        if (counting) {
+            BOOL unit = IsUnit(name);
+            if (l->fib->fib_DirEntryType <= 0 || d >= 7) continue;
+            if (!JoinPath(src, name, from, sizeof from) || LeftOut(from + skip)) continue;
+            if (unit) { cpUnits++; continue; }
+            HandleEvents(FALSE);
+        }
+        if (!JoinPath(src, name, from, sizeof from) || !JoinPath(dst, name, to, sizeof to)) {
+            cpSkipped++;
+            CopyLogLine("SKIPPED (path too long): ", name);
+            continue;
+        }
+        if (!counting && LeftOut(from + skip)) continue;
+        if (HasIllegalChars(name)) {
+            cpSkipped++;
+            CopyLogLine("SKIPPED (a character AmigaDOS can't store): ", from);
+            continue;
+        }
+        if (l->fib->fib_DirEntryType > 0) {
+            if (d >= MAX_DEPTH) { cpSkipped++; CopyLogLine("SKIPPED (too many drawers deep): ", from); }
+            else if (!counting && !EnsureDrawer(to)) { cpFailed++; CopyLogLine("COULD NOT MAKE DRAWER: ", to); }
+            else if (OpenLevel(&lev[d], from)) {
+                lev[d].srcLen = (int)strlen(src);          /* to come back to */
+                lev[d].dstLen = (int)strlen(dst);
+                CopyStr(src, from, sizeof src);
+                CopyStr(dst, to, sizeof dst);
+                if (!counting && !unitAt && IsUnit(name)) { unitAt = d; cpUnit++; }
+                d++;
+            }
+        } else {
+            cpChecked++;
+            CopyIfNewer(from, to, dst, l->fib);
+            Pump();
+        }
+    }
+    FreeMem(lev, MAX_DEPTH * sizeof *lev);
+}
+
+/* The newest dated folder in dir (names are 2026-11-18_020000, so the
+   newest is the one that sorts last). */
+static BOOL NewestSubdir(const char *dir, char *out, int outSize)
+{
+    BPTR lock = Lock((STRPTR)dir, ACCESS_READ);
+    struct FileInfoBlock *fib;
+    char best[108];
+    best[0] = 0;
+    if (!lock) return FALSE;
+    fib = NewFib();
+    if (fib && Examine(lock, fib)) {
+        while (ExNext(lock, fib)) {
+            if (fib->fib_DirEntryType <= 0) continue;
+            if (fib->fib_FileName[0] < '0' || fib->fib_FileName[0] > '9') continue;
+            if (strcmp((const char *)fib->fib_FileName, best) > 0)
+                CopyStr(best, (const char *)fib->fib_FileName, sizeof best);
+        }
+    }
+    FreeFib(fib);
+    UnLock(lock);
+    if (!best[0]) return FALSE;
+    return JoinPath(dir, best, out, outSize);
+}
+
+/* Copies one collection's games to the drawer chosen for them. suffix is
+   aga, ecs, rtg, aga_laced... */
+static void DoCopy(const char *suffix)
+{
+    static char build[PATH_SIZE], src[PATH_SIZE], line[LINE_SIZE], dest[PATH_SIZE];
+    char name[32];
+    long mode = V(cyCopyMode);
+    int i;
+
+    CopyStr(dest, T(strCopyDest), sizeof dest);
+    if (!dest[0]) {
+        Ask("_OK", "First choose where the games go on this Amiga:\n"
+                       "\"Copy into\" on the page this Amiga copies from.");
+        return;
+    }
+    if (page != P_OUT) GoPage(P_OUT);
+    if (!IsDrawer(dest)) {
+        AddLog2("Copy: no such drawer on the Amiga - ", dest);
+        return;
+    }
+    if (!BuildFolder(build, sizeof build)) { AddLog("Copy: the build folder path is too long."); return; }
+    CopyStr(name, mode == 0 ? "new_" : "retro_", sizeof name);
+    AppendStr(name, suffix, sizeof name);
+    if (mode == 0) {
+        if (!JoinPath(build, name, line, sizeof line) || !NewestSubdir(line, src, sizeof src)) {
+            AddLog2("Copy: no new games folder yet in ", line);
+            AddLog("      (it appears after a build that found new games)");
+            return;
+        }
+    } else if (!JoinPath(build, name, src, sizeof src) || !IsDrawer(src)) {
+        AddLog2("Copy: that collection isn't built yet - ", src);
+        AddLog("      (check \"Build folder\" on the Set-up page)");
+        return;
+    }
+    cpBuf = (UBYTE *)AllocMem(COPY_BUF, MEMF_PUBLIC);
+    if (!cpBuf) { AddLog("Copy: not enough memory."); return; }
+
+    cpChecked = cpCopied = cpSkipped = cpFailed = 0;
+    stopAsked = FALSE;
+    runState = 2;
+    UpdateButtons();
+    AddLog(RULE);
+    AddLog2("Copying from: ", src);
+    AddLog2("        into: ", dest);
+    line[0] = 0;
+    for (i = 0; i < N_DIRS; i++) if (!V(chkDir[i])) {
+        if (line[0]) AppendStr(line, ", ", sizeof line);
+        AppendStr(line, dirNames[i], sizeof line);
+    }
+    if (line[0]) AddLog2("  leaving out: ", line);
+    SetStatus("Seeing what there is to copy");
+    SetBar(BAR_BUSY);
+    cpUnits = cpUnit = 0;
+    CopyTree(src, dest, TRUE);
+    CopyTree(src, dest, FALSE);
+    FreeMem(cpBuf, COPY_BUF);
+    cpBuf = NULL;
+    if (cpLog) { Close(cpLog); cpLog = 0; }
+
+    CopyStr(line, stopAsked ? "Copy stopped: " : "Copy finished: ", sizeof line);
+    AppendNum(line, cpCopied, sizeof line);
+    AppendStr(line, " file(s) copied, ", sizeof line);
+    AppendNum(line, cpChecked - cpCopied - cpFailed < 0 ? 0 : cpChecked - cpCopied - cpFailed, sizeof line);
+    AppendStr(line, " already up to date", sizeof line);
+    if (cpSkipped) { AppendStr(line, ", ", sizeof line); AppendNum(line, cpSkipped, sizeof line); AppendStr(line, " skipped", sizeof line); }
+    if (cpFailed) { AppendStr(line, ", ", sizeof line); AppendNum(line, cpFailed, sizeof line); AppendStr(line, " failed", sizeof line); }
+    AddLog(line);
+    SetStatus(line);
+    if (cpSkipped || cpFailed) AddLog("What was left out is listed in " N_COPYLOG);
+    runState = 0;
+    UpdateButtons();
+}
+
+/* The collection ticked in the settings if it is the only one, or -1 */
+static int OnlyCollection(void)
+{
+    struct Setting *s;
+    int i, only = -1;
+    for (s = settings; s->key; s++) if (!strcmp(s->key, "VARIANTS")) break;
+    if (!s->key || !s->obj) return -1;
+    for (i = 0; s->values[i] && i < MAX_LIST; i++) {
+        if (!s->box[i]->val) continue;
+        if (only >= 0) return -1;
+        only = i;
+    }
+    return only;
+}
+
+/* Which collection is copied: the one this run built. For "All" and "As in
+   settings" that is the only one there is, or else the one this Amiga uses. */
+static const char *CopySuffixFor(BOOL simple)
+{
+    long v;
+    if (simple) {
+        v = V(rdSimple);
+        if (v >= 1 && v <= 3) return simpleSuffix[v];
+    } else {
+        v = V(cyVariant);
+        if (v >= 1 && v <= 5) return variantSuffix[v];
+    }
+    v = OnlyCollection();
+    if (v >= 0) return variantSuffix[v + 1];
+    v = V(cyCopyVariant);
+    if (v < 0 || v > 4) v = 0;
+    return copyVariantSuffix[v];
+}
+
+/* ================================================================== */
+/* Running a command on the Pi                                         */
+/* ================================================================== */
+static struct MsgPort *timerPort = NULL;
+static struct timerequest *timerReq = NULL;
+static BOOL timerOpen = FALSE, timerPending = FALSE;
+
+enum { RUN_TASK, RUN_INFO, RUN_SERVER, RUN_MOUNT, RUN_NAMES };   /* the last two are the Amiga's own business */
+static int runKind = RUN_TASK;
+
+/* One command on the Pi, and the console it talks to. There is more than one
+   because a run that will not end is let go of: it keeps its own console,
+   which goes on answering it, and the window is free for the next run. */
+struct Con {
+    struct MsgPort *port;                    /* where its packets arrive; kept for the next one */
+    volatile BOOL busy;                      /* our second process is still there */
+    int open;                                /* handles on us not closed yet, for the record */
+    struct DosPacket *wait;                  /* "is a key waiting?", not answered yet */
+    int key;                                 /* 1 Ctrl-C to type, 2 typed, 3 end of file */
+    BPTR in, out;
+    BOOL found;                              /* a look at a drive: it answered */
+    LONG seen[6];                            /* the last kinds of packet, newest first */
+    char cmd[CMD_SIZE];
+};
+#define CONS 5
+static struct Con con[CONS];
+static struct Con *cur = NULL;               /* the run the window shows */
+static struct Con *volatile starting = NULL; /* for our second process to pick up */
+static long stopAt = 0, cutAt = 0, rcAt = 0; /* seconds into the run: Stop, Stop again, its last line */
+static BOOL piDeaf = FALSE;                  /* a run had to be let go of: keep off the Pi's disk */
+
+/* Mount Pi goes in steps, each a small run of its own */
+enum { M_ASK, M_MOUNT, M_LOOK };
+#define LOOK '\1'                             /* a "command" that is a drive to look at */
+static int mountStep = M_ASK, mountTry = 0, mountThen = 0;
+static BOOL stepLate = FALSE;                /* this step did not end in time */
+static char mountPath[PATH_SIZE];            /* the drive's folder on the Pi */
+static void MountLine(const char *line);
+static void MountNext(BOOL looked);
+static void NamesLine(const char *line);
+static void NamesNext(BOOL late);
+
+static struct Task *mainTask = NULL;
+static ULONG childSig = 0;
+
+static char lineBuf[LINE_SIZE];
+static int lineLen = 0, escState = 0, u8need = 0, u8have = 0;
+static unsigned char u8raw[4];
+static unsigned long u8cp = 0;
+static BOOL crPending = FALSE;
+static BOOL sawNoCommand = FALSE, sawNoRunner = FALSE, sawNoService = FALSE;
+static long runRc = -1;
+static struct DateStamp runStart;
+static char lastRunBefore[64];
+static BOOL copyAfterRun = FALSE;
+static const char *copySuffix = NULL;
+
+static void StartTimer(void)
+{
+    if (!timerOpen || timerPending) return;
+    timerReq->tr_node.io_Command = TR_ADDREQUEST;
+    timerReq->tr_time.tv_secs = 0;
+    timerReq->tr_time.tv_micro = 250000;
+    SendIO((struct IORequest *)timerReq);
+    timerPending = TRUE;
+}
+
+static BOOL SetupTimer(void)
+{
+    timerPort = MakePort();
+    timerReq = (struct timerequest *)AllocMem(sizeof *timerReq, MEMF_PUBLIC | MEMF_CLEAR);
+    if (!timerPort || !timerReq) return FALSE;
+    timerReq->tr_node.io_Message.mn_Node.ln_Type = NT_MESSAGE;
+    timerReq->tr_node.io_Message.mn_Length = sizeof *timerReq;
+    timerReq->tr_node.io_Message.mn_ReplyPort = timerPort;
+    if (OpenDevice((STRPTR)TIMERNAME, UNIT_VBLANK, (struct IORequest *)timerReq, 0) != 0) return FALSE;
+    timerOpen = TRUE;
+    return TRUE;
+}
+
+static void CleanupTimer(void)
+{
+    if (timerPending) {
+        AbortIO((struct IORequest *)timerReq);
+        WaitIO((struct IORequest *)timerReq);
+        timerPending = FALSE;
+    }
+    if (timerOpen) CloseDevice((struct IORequest *)timerReq);
+    if (timerReq) FreeMem(timerReq, sizeof *timerReq);
+    FreePort(timerPort);
+}
+
+static long ElapsedSeconds(void)
+{
+    struct DateStamp now;
+    DateStamp(&now);
+    return (now.ds_Days - runStart.ds_Days) * 86400L
+         + (now.ds_Minute - runStart.ds_Minute) * 60L
+         + (now.ds_Tick - runStart.ds_Tick) / TICKS_PER_SECOND;
+}
+
+static void AppendDuration(char *out, long secs, int size)
+{
+    if (secs < 0) secs = 0;
+    if (secs >= 3600) { AppendNum(out, secs / 3600, size); AppendStr(out, ":", size); secs %= 3600;
+                        if (secs < 600) AppendStr(out, "0", size); }
+    AppendNum(out, secs / 60, size);
+    AppendStr(out, ":", size);
+    if (secs % 60 < 10) AppendStr(out, "0", size);
+    AppendNum(out, secs % 60, size);
+}
+
+/* ---------------------------------------------------------------- */
+/* Turning what the Pi prints into lines for the log                */
+/*  - terminal escape sequences (colour) are dropped;               */
+/*  - a carriage return starts the line again, as on a terminal, so */
+/*    a redrawn progress bar ends up as its final state;            */
+/*  - UTF-8 becomes Latin-1, the Amiga's own character set, with    */
+/*    the few symbols the scripts print (ticks, arrows, dashes)     */
+/*    turned into plain characters.                                 */
+/* ---------------------------------------------------------------- */
+static void PutChar(int c)
+{
+    if (crPending) { lineLen = 0; crPending = FALSE; }
+    if (lineLen < LINE_SIZE - 1) lineBuf[lineLen++] = (char)c;
+}
+
+static void PutCodepoint(unsigned long cp)
+{
+    if (cp >= 0xA0 && cp <= 0xFF) { PutChar((int)cp); return; }
+    switch (cp) {
+    case 0x2713: case 0x2714: case 0x2705: PutChar('+'); return;   /* ticks */
+    case 0x2717: case 0x2718: case 0x274C: PutChar('x'); return;   /* crosses */
+    case 0x26A0: PutChar('!'); return;                              /* warning */
+    case 0x2192: case 0x2794: PutChar('>'); return;                 /* arrows */
+    case 0x2190: PutChar('<'); return;
+    case 0x2013: case 0x2014: case 0x2500: PutChar('-'); return;    /* dashes, rules */
+    case 0x2022: case 0x00B7: PutChar('*'); return;                 /* bullets */
+    case 0x2026: PutChar('.'); PutChar('.'); PutChar('.'); return;
+    case 0x2018: case 0x2019: PutChar('\''); return;
+    case 0x201C: case 0x201D: PutChar('"'); return;
+    case 0x2588: case 0x2589: case 0x258A: case 0x258B: case 0x258C:
+    case 0x258D: case 0x258E: case 0x258F: case 0x2593: case 0x2592:
+        PutChar('#'); return;                                       /* progress blocks */
+    case 0x2591: PutChar('.'); return;
+    }
+    PutChar('?');
+}
+
+
+/* ================================================================== */
+/* What the Pi is doing, in this window's own words                    */
+/* The scripts draw their progress with characters, for a terminal.    */
+/* Here that is read, never shown: it becomes the text of the status   */
+/* line and the bar behind it.                                         */
+/* ================================================================== */
+static char doing[72];                       /* "Unpacking the games" */
+static long doneNow = 0, doneAll = 0;        /* 120 of 900; 0 when not known */
+static int donePct = BAR_BUSY;
+static BOOL doneFolders = FALSE;             /* extract.sh counts folders, the others games */
+
+struct Say { const char *from, *to; };
+
+/* The label of a script's own progress bar */
+static const struct Say sayBar[] = {
+    { "Extracting",         "Unpacking the games" },
+    { "Adding artwork",     "Adding the artwork" },
+    { "Sorting",            "Sorting the games" },
+    { "Checking filenames", "Checking the file names" },
+    { "Checking names",     "Checking the file names" },
+    { "Amiga-safe names",   "Making the names fit the Amiga" },
+    { "Artwork search",     "Looking for missing artwork" },
+    { "Artwork",            "Fetching the artwork" },
+    { NULL, NULL } };
+
+/* How a line starts that says a new stage has begun; the first five only
+   after "[2/5]" */
+#define N_STAGES 5
+static const struct Say sayLine[] = {
+    { "Preflight",                "Getting ready" },
+    { "Updates",                  "Looking for new games" },
+    { "Plan",                     "Working out what to do" },
+    { "Build -",                  "Building" },
+    { "Finalise",                 "Finishing off" },
+    { "-- Extracting",            "Unpacking the games" },
+    { "-- Sorting",               "Sorting the games" },
+    { "Archives: checking",       "Looking for new games" },
+    { "Artwork: checking",        "Looking for new artwork" },
+    { "Artwork: not installed",   "Fetching the artwork" },
+    { "Reading artwork (",        "Reading the artwork" },
+    { NULL, NULL } };
+
+static void Doing(const char *what)
+{
+    CopyStr(doing, what, sizeof doing);
+    doneNow = doneAll = 0;
+    donePct = BAR_BUSY;
+}
+
+static const char *Digits(const char *s, long *n)
+{
+    long v = 0;
+    if (*s < '0' || *s > '9') return NULL;
+    while (*s >= '0' && *s <= '9') { if (v < 100000000L) v = v * 10 + (*s - '0'); s++; }
+    *n = v;
+    return s;
+}
+
+/* Past the date and time, the "[2/5]" and the blanks a line may start with */
+static BOOL isStage = FALSE;                 /* it had a "[2/5]" */
+static const char *LineStart(const char *s)
+{
+    long n;
+    const char *e;
+    isStage = FALSE;
+    while (*s == ' ') s++;
+    if (strlen(s) > 20 && s[4] == '-' && s[7] == '-' && s[10] == ' ' && s[13] == ':' && s[16] == ':') s += 19;
+    while (*s == ' ') s++;
+    if (*s == '[' && (e = Digits(s + 1, &n)) != NULL && *e == '/' && (e = Digits(e + 1, &n)) != NULL && *e == ']') { s = e + 1; isStage = TRUE; }
+    while (*s == ' ') s++;
+    return s;
+}
+
+/* Is this line a drawn progress bar? Three kinds come along:
+       Extracting  37% [######      ] 120/900      the scripts' own
+       ########                          12.5%     curl's
+       IGameAGA.lha     45%[====>    ] 1.20M       wget's
+   Takes what it says. */
+static BOOL ReadBar(const char *line)
+{
+    const char *p, *q, *e;
+    long pct, now, all;
+    int i, n;
+    for (p = strchr(line, '%'); p; p = strchr(p + 1, '%')) {
+        for (q = p; q > line && ((q[-1] >= '0' && q[-1] <= '9') || q[-1] == '.'); q--) ;
+        if (q == p || !Digits(q, &pct) || pct > 100) continue;
+        while (*line == ' ') line++;
+        if (!strncmp(p, "% [", 3) && (e = strchr(p, ']')) != NULL
+            && (e[1] == ' ' && (e = Digits(e + 2, &now)) != NULL && *e == '/' && Digits(e + 1, &all))) {
+            for (n = (int)(q - line); n > 0 && line[n - 1] == ' '; n--) ;
+            for (i = 0; sayBar[i].from; i++)
+                if ((int)strlen(sayBar[i].from) == n && !strncmp(line, sayBar[i].from, n)) break;
+            if (sayBar[i].from) CopyStr(doing, sayBar[i].to, sizeof doing);
+            else { CopyStr(doing, line, sizeof doing); if (n < (int)sizeof doing) doing[n] = 0; }
+            doneNow = now;
+            doneAll = all;
+            doneFolders = i == 0 ? TRUE : FALSE;
+        } else if (p[1] == '[' || (p[1] == 0 && (line >= q || *line == '#'))) {
+            CopyStr(doing, "Downloading", sizeof doing);
+            doneNow = doneAll = 0;
+        } else continue;
+        donePct = (int)pct;
+        return TRUE;
+    }
+    return FALSE;
+}
+
+/* "Checking for updates in: WHDLoad/Games   | 3 downloaded, downloading" */
+#define CHECKING "Checking for updates in: "
+static BOOL ReadUpdate(const char *line, char *folder, int size, const char **what)
+{
+    const char *s = LineStart(line), *bar;
+    int n;
+    if (strncmp(s, CHECKING, sizeof CHECKING - 1)) return FALSE;
+    s += sizeof CHECKING - 1;
+    bar = strchr(s, '|');
+    if (!bar) return FALSE;                  /* only half of it has come */
+    n = (int)(bar - s);
+    while (n > 0 && s[n - 1] == ' ') n--;
+    CopyStr(folder, s, size);
+    if (n < size) folder[n] = 0;
+    *what = bar + 1;
+    while (**what == ' ') (*what)++;
+    return TRUE;
+}
+
+/* The folders are looked through one after another, so the bar can say how many
+   of those that are ticked on the Collections page have been done. */
+static char folderWas[64];
+static int folderNo = 0;
+static int FolderPct(const char *folder)
+{
+    struct Setting *s;
+    int i, all = 0;
+    if (strcmp(folder, folderWas)) { CopyStr(folderWas, folder, sizeof folderWas); folderNo++; }
+    for (s = settings; s->key; s++)
+        if (!strcmp(s->key, "MIRROR_DIRS")) for (i = 0; i < MAX_LIST; i++) all += (int)((s->init >> i) & 1);
+    return folderNo <= all ? (folderNo - 1) * 100 / all : BAR_BUSY;
+}
+
+/* "[3/8] RTG: 2310 artwork folders": three of eight have been read */
+static BOOL ReadIndex(const char *line)
+{
+    long now, all;
+    const char *p;
+    while (*line == ' ') line++;
+    if (*line != '[' || !strstr(line, " artwork folders") || !(p = Digits(line + 1, &now)) || *p != '/'
+        || !(p = Digits(p + 1, &all)) || *p != ']' || all < 1 || now > all) return FALSE;
+    Doing("Reading the artwork: pack");
+    doneNow = now;
+    doneAll = all;
+    doneFolders = FALSE;
+    donePct = (int)(now * 100 / all);
+    return TRUE;
+}
+
+/* A line, or as much of it as has come: what does it say about the work? */
+static void NoteLine(const char *line)
+{
+    static char folder[64];
+    const char *what, *s;
+    long n;
+    int i;
+    if (ReadBar(line) || ReadIndex(line)) return;
+    if (ReadUpdate(line, folder, sizeof folder, &what)) {
+        if (strstr(what, "waiting")) Doing("Waiting for the server");
+        else if (!strncmp(what, "connecting", 10) || !strncmp(what, "logg", 4)) Doing("Connecting to the server");
+        else {
+            BOOL some = (Digits(what, &n) && strstr(what, "downloaded")) ? TRUE : FALSE;
+            Doing(some ? "Getting " : "Looking in ");
+            AppendStr(doing, folder, sizeof doing);
+            if (some) { AppendStr(doing, ": ", sizeof doing); AppendNum(doing, n, sizeof doing); AppendStr(doing, " so far", sizeof doing); }
+            donePct = FolderPct(folder);
+        }
+        return;
+    }
+    s = LineStart(line);
+    if (!strncmp(s, "== ", 3) && strstr(s, "installing")) { Doing("Putting the collection together"); return; }
+    for (i = 0; sayLine[i].from; i++)
+        if ((i >= N_STAGES || isStage) && !strncmp(s, sayLine[i].from, strlen(sayLine[i].from))) { Doing(sayLine[i].to); return; }
+}
+
+/* A finished line that is only progress gets a short one in the log, or none.
+   TRUE: that has been done. */
+static BOOL LogProgress(const char *line)
+{
+    static char text[LINE_SIZE], folder[64];
+    const char *what;
+    long n;
+    if (ReadBar(line)) {
+        if (doneAll > 0) {
+            CopyStr(text, "  ", sizeof text);
+            AppendStr(text, doing, sizeof text);
+            AppendStr(text, ": ", sizeof text);
+            AppendNum(text, doneNow, sizeof text);
+            if (doneFolders) AppendStr(text, doneNow == 1 ? " folder" : " folders", sizeof text);
+            if (doneNow < doneAll) { AppendStr(text, " of ", sizeof text); AppendNum(text, doneAll, sizeof text); }
+            else AppendStr(text, " done", sizeof text);
+            AddLog(text);
+        }
+        return TRUE;
+    }
+    if (ReadUpdate(line, folder, sizeof folder, &what) && Digits(what, &n) && strstr(what, "new files")) {
+        CopyStr(text, "  ", sizeof text);
+        AppendStr(text, folder, sizeof text);
+        if (n) { AppendStr(text, ": ", sizeof text); AppendNum(text, n, sizeof text); AppendStr(text, " new", sizeof text); }
+        else AppendStr(text, ": nothing new", sizeof text);
+        AddLog(text);
+        return TRUE;
+    }
+    return FALSE;
+}
+
+/* "0:12  Unpacking the games: 120 of 900", on the bar */
+static void ShowDoing(long seconds)
+{
+    static char status[LINE_SIZE];
+    status[0] = 0;
+    AppendDuration(status, seconds, sizeof status);
+    AppendStr(status, "  ", sizeof status);
+    AppendStr(status, doing, sizeof status);
+    if (doneAll > 0) {
+        BOOL pack = strstr(doing, ": pack") ? TRUE : FALSE;
+        AppendStr(status, doneFolders ? ": folder " : pack ? " " : ": ", sizeof status);
+        AppendNum(status, doneNow, sizeof status);
+        AppendStr(status, " of ", sizeof status);
+        AppendNum(status, doneAll, sizeof status);
+    }
+    SetStatusBar(status, donePct);
+}
+static void LineDone(void)
+{
+    long rc;
+    lineBuf[lineLen] = 0;
+    lineLen = 0;
+    crPending = FALSE;
+    piDeaf = FALSE;                          /* it speaks */
+    if (!strncmp(lineBuf, RC_SENTINEL, sizeof(RC_SENTINEL) - 1)) {
+        runRc = ParseLong(lineBuf + sizeof(RC_SENTINEL) - 1, &rc) ? rc : -1;
+        rcAt = ElapsedSeconds() + 1;
+        return;
+    }
+    /* The three ways a run never gets as far as whdsync */
+    if (strstr(lineBuf, "nknown command") || strstr(lineBuf, "object not found")) sawNoCommand = TRUE;
+    if (strstr(lineBuf, RUNNER) && strstr(lineBuf, "No such file")) sawNoRunner = TRUE;
+    if (strstr(lineBuf, "Unable to open a314") || strstr(lineBuf, "Unable to connect to")) sawNoService = TRUE;
+    if (runKind == RUN_MOUNT && mountStep == M_ASK) { MountLine(lineBuf); return; }
+    if (runKind == RUN_NAMES) NamesLine(lineBuf);
+    if (runKind == RUN_SERVER && lineBuf[0] && serverLines < 7 && strncmp(lineBuf, "Asking the", 10)) {
+        const char *s = lineBuf;
+        while (*s == ' ') s++;
+        CopyStr(serverLine[serverLines++], s, sizeof serverLine[0]);
+        if (strlen(s) >= sizeof serverLine[0] && serverLines < 7) {     /* a long one: carry on below */
+            char *a = serverLine[serverLines - 1];
+            int n = (int)strlen(a);
+            while (n > 40 && a[n - 1] != ' ') n--;
+            a[n - 1] = 0;
+            CopyStr(serverLine[serverLines++], s + n, sizeof serverLine[0]);
+        }
+        Redraw(pnServer);
+    }
+    if (runKind == RUN_TASK || runKind == RUN_INFO) {
+        if (LogProgress(lineBuf)) return;
+        NoteLine(lineBuf);
+    }
+    AddLog(lineBuf);
+}
+
+static void FeedByte(unsigned char b)
+{
+    int i;
+    if (escState == 1) { escState = (b == '[') ? 2 : 0; return; }
+    if (escState == 2) { if (b >= 0x40 && b <= 0x7E) escState = 0; return; }
+    if (u8need > 0) {
+        if ((b & 0xC0) == 0x80) {
+            u8cp = (u8cp << 6) | (b & 0x3F);
+            u8raw[u8have++] = b;
+            if (--u8need == 0) PutCodepoint(u8cp);
+            return;
+        }
+        /* Not UTF-8 after all. The A314 pi command turns the Pi's text into
+           Latin-1 on the way, so these are letters as they stand. */
+        u8need = 0;
+        for (i = 0; i < u8have; i++) PutChar(u8raw[i] >= 0xA0 ? u8raw[i] : '?');
+    }
+    if (b == 0x1B) { escState = 1; return; }
+    if (b == 0x9B) { escState = 2; return; }      /* 8-bit CSI */
+    if (b == '\n') { LineDone(); return; }
+    if (b == '\r') { crPending = TRUE; return; }
+    if (b == '\t') {
+        do PutChar(' '); while ((lineLen % 8) != 0 && lineLen < LINE_SIZE - 1);
+        return;
+    }
+    if (b < 0x20 || b == 0x7F) return;
+    if (b < 0x80) { PutChar(b); return; }
+    u8raw[0] = b;
+    u8have = 1;
+    if ((b & 0xE0) == 0xC0) { u8cp = b & 0x1F; u8need = 1; return; }
+    if ((b & 0xF0) == 0xE0) { u8cp = b & 0x0F; u8need = 2; return; }
+    if ((b & 0xF8) == 0xF0) { u8cp = b & 0x07; u8need = 3; return; }
+    PutChar(b >= 0xA0 ? b : '?');
+}
+
+static const char *ExitMeaning(long rc)
+{
+    switch (rc) {
+    case 0:   return "done";
+    case 1:   return runKind == RUN_INFO ? "finished, see what it found" : "failed";
+    case 2:   return "nothing to do, all is up to date";
+    case 3:   return "network or server problem, try later";
+    case 4:   return "set-up problem, see the Tools page";
+    case 5:   return "done, but some archives failed";
+    case 130: return "stopped";
+    }
+    return "failed";
+}
+
+/* ---------------------------------------------------------------- */
+/* Being the console                                                 */
+/* A file handle is a letter box: DOS puts a packet in the port that */
+/* fh_Type names and waits for the answer. The run's two handles     */
+/* name a port of ours, so its reads and writes arrive here.                */
+/* ---------------------------------------------------------------- */
+static void AnswerPkt(struct Con *c, struct DosPacket *p, LONG res1, LONG res2)
+{
+    struct MsgPort *to = p->dp_Port;
+    p->dp_Res1 = res1;
+    p->dp_Res2 = res2;
+    p->dp_Port = c->port;
+    PutMsg(to, p->dp_Link);
+}
+
+/* Answers "is a key waiting?". Held back until the timer's next tick, or
+   the pi command would ask again without a pause. */
+static void AnswerWait(struct Con *c)
+{
+    struct DosPacket *p = c ? c->wait : NULL;
+    if (!p) return;
+    c->wait = NULL;
+    AnswerPkt(c, p, (c->key == 1 || c->key == 3) ? DOSTRUE : DOSFALSE, 0);
+}
+
+static void ConPackets(struct Con *c)
+{
+    struct Message *m;
+    while ((m = GetMsg(c->port)) != NULL) {
+        struct DosPacket *p = (struct DosPacket *)m->mn_Node.ln_Name;
+        int k;
+        for (k = 5; k > 0; k--) c->seen[k] = c->seen[k - 1];
+        c->seen[0] = p->dp_Type;
+        switch (p->dp_Type) {
+        case ACTION_WRITE: {
+            const UBYTE *b = (const UBYTE *)p->dp_Arg2;
+            LONG n = p->dp_Arg3, i;
+            if (c == cur) for (i = 0; i < n; i++) FeedByte(b[i]);
+            AnswerPkt(c, p, n, 0);
+            break; }
+        case ACTION_READ:
+            if (c->key == 1 && p->dp_Arg3 > 0) {
+                *(UBYTE *)p->dp_Arg2 = 3;                    /* Ctrl-C */
+                c->key = 2;
+                AnswerPkt(c, p, 1, 0);
+            } else AnswerPkt(c, p, 0, 0);                     /* end of file */
+            break;
+        case ACTION_WAIT_CHAR:
+            AnswerWait(c);                                   /* (never two at once) */
+            c->wait = p;
+            if (c->key == 1 || c->key == 3) AnswerWait(c);
+            break;
+        case ACTION_SCREEN_MODE:
+            AnswerPkt(c, p, DOSTRUE, 0);
+            break;
+        case ACTION_FINDINPUT:               /* Open("*"): the Shell and some commands */
+        case ACTION_FINDOUTPUT:              /* open the console once more for themselves */
+        case ACTION_FINDUPDATE: {
+            struct FileHandle *f = (struct FileHandle *)BADDR(p->dp_Arg1);
+            f->fh_Arg1 = 0;
+            f->fh_Port = p->dp_Type == ACTION_FINDINPUT ? c->port : NULL;
+            c->open++;
+            AnswerPkt(c, p, DOSTRUE, 0);
+            break; }
+        case ACTION_CHANGE_SIGNAL:           /* who gets Ctrl-C: nobody but the Pi */
+            AnswerPkt(c, p, DOSTRUE, 0);
+            break;
+        case ACTION_END:
+            if (c->open > 0) c->open--;
+            AnswerPkt(c, p, DOSTRUE, 0);
+            break;
+        case ACTION_SEEK:
+            AnswerPkt(c, p, -1, ERROR_ACTION_NOT_KNOWN);
+            break;
+        default:
+            AnswerPkt(c, p, DOSFALSE, ERROR_ACTION_NOT_KNOWN);
+            break;
+        }
+    }
+}
+
+/* Every console is looked after as long as this program is there: also one
+   whose run is over or was let go of. */
+static void RunPackets(void)
+{
+    int i;
+    for (i = 0; i < CONS; i++) if (con[i].port) ConPackets(&con[i]);
+}
+
+static ULONG ConSignals(void)
+{
+    ULONG mask = childSig;
+    int i;
+    for (i = 0; i < CONS; i++) if (con[i].port) mask |= 1UL << con[i].port->mp_SigBit;
+    return mask;
+}
+
+static BOOL AnyBusy(void)
+{
+    int i;
+    for (i = 0; i < CONS; i++) if (con[i].busy) return TRUE;
+    return FALSE;
+}
+
+static struct Con *FreeCon(void)
+{
+    int i;
+    for (i = 0; i < CONS; i++) {
+        struct Con *c = &con[i];
+        if (c->busy) continue;
+        if (!c->port) c->port = MakePort();
+        return c->port ? c : NULL;
+    }
+    return NULL;
+}
+
+/* At the very end, once nobody is busy. A port that something may still have
+   a handle on is left behind, deaf: 34 bytes, instead of a crash. */
+static void FreeCons(void)
+{
+    int i;
+    for (i = 0; i < CONS; i++) {
+        struct MsgPort *p = con[i].port;
+        con[i].port = NULL;
+        if (!p) continue;
+        if (con[i].open == 0) FreePort(p);
+        else { p->mp_Flags = PA_IGNORE; FreeSignal(p->mp_SigBit); }
+    }
+}
+
+/* A handle on ourselves. DOS makes it, as a handle on NIL:, so that every
+   field is right for this version; then it is pointed at our port. */
+static BPTR ConHandle(struct Con *c, BOOL keys)
+{
+    BPTR fh = Open((STRPTR)"NIL:", MODE_OLDFILE);
+    struct FileHandle *f;
+    if (!fh) return 0;
+    f = (struct FileHandle *)BADDR(fh);
+    f->fh_Type = c->port;
+    /* Anything but 0 here means "interactive". A real address, because a
+       68000 stops dead if somebody follows an odd one, such as DOSTRUE. */
+    f->fh_Port = keys ? c->port : NULL;
+    f->fh_Arg1 = 0;
+    return fh;
+}
+
+static void DropHandle(BPTR fh)       /* one that was never used */
+{
+    if (!fh) return;
+    ((struct FileHandle *)BADDR(fh))->fh_Type = NULL;
+    Close(fh);
+}
+
+/* Whoever starts the command may have to wait for its console, and that is
+   us. So a second process does it, on every version: it asks for the command
+   to be run, waits until it has finished, and goes. */
+static void SAVEDS ChildMain(void)
+{
+    struct Con *c = starting;
+    starting = NULL;
+    if (c->cmd[0] == LOOK) {
+        /* Done here, where it does no harm if the drive never answers */
+        BPTR lock;
+        ((struct Process *)FindTask(NULL))->pr_WindowPtr = (APTR)-1;      /* no requester */
+        lock = Lock((STRPTR)c->cmd + 1, ACCESS_READ);
+        if (lock) { c->found = TRUE; UnLock(lock); }
+    } else if (v36) {
+        struct TagItem tags[4];
+        tags[0].ti_Tag = SYS_Input;    tags[0].ti_Data = (ULONG)c->in;
+        tags[1].ti_Tag = SYS_Output;   tags[1].ti_Data = (ULONG)c->out;
+        tags[2].ti_Tag = NP_StackSize; tags[2].ti_Data = 16384;
+        tags[3].ti_Tag = TAG_DONE;     tags[3].ti_Data = 0;
+        SystemTagList((STRPTR)c->cmd, tags);
+    } else {
+        Execute((STRPTR)c->cmd, c->in, c->out);
+    }
+    if (c->in) Close(c->in);
+    if (c->out) Close(c->out);
+    Forbid();                /* until this process has gone: its code is ours */
+    c->busy = FALSE;
+    Signal(mainTask, childSig);
+}
+
+static UWORD *seg = NULL;             /* 1.3: what CreateProc() starts */
+
+static BOOL StartChild(struct Con *c)
+{
+    BYTE sig;
+    if (starting) return FALSE;              /* the one before has not begun yet */
+    if (!childSig) {
+        sig = AllocSignal(-1);
+        if (sig == -1) return FALSE;
+        childSig = 1UL << sig;
+    }
+    mainTask = FindTask(NULL);
+    c->busy = TRUE;
+    starting = c;
+    if (v36) {
+        struct TagItem tags[5];
+        tags[0].ti_Tag = NP_Entry;     tags[0].ti_Data = (ULONG)ChildMain;
+        tags[1].ti_Tag = NP_Name;      tags[1].ti_Data = (ULONG)"whdsync run";
+        tags[2].ti_Tag = NP_StackSize; tags[2].ti_Data = 16384;
+        /* started from a Shell: hand on its command path */
+        tags[3].ti_Tag = ((struct Process *)mainTask)->pr_CLI ? NP_Cli : TAG_IGNORE;
+        tags[3].ti_Data = TRUE;
+        tags[4].ti_Tag = TAG_DONE;     tags[4].ti_Data = 0;
+        if (CreateNewProc(tags)) return TRUE;
+    } else {
+        if (!seg) {          /* a "loaded program" of one jump, to ChildMain */
+            ULONG code = (ULONG)ChildMain;
+            seg = (UWORD *)AllocMem(16, MEMF_PUBLIC | MEMF_CLEAR);
+            if (seg) {
+                seg[1] = 16;
+                seg[4] = 0x4EF9;
+                seg[5] = (UWORD)(code >> 16);
+                seg[6] = (UWORD)code;
+            }
+        }
+        if (seg && CreateProc((STRPTR)"whdsync run", 0, MKBADDR(seg + 2), 16384)) return TRUE;
+    }
+    c->busy = FALSE;
+    starting = NULL;
+    return FALSE;
+}
+
+static void FreeChild(void)            /* only once no run is going */
+{
+    int bit;
+    if (seg) FreeMem(seg, 16);
+    for (bit = 0; bit < 32; bit++) if (childSig == 1UL << bit) FreeSignal(bit);
+    seg = NULL;
+    childSig = 0;
+}
+
+/* Hands cmd to the Amiga's Shell, with a console of ours. NULL if it could
+   not be done. */
+static struct Con *Launch(const char *cmd)
+{
+    struct Con *c = FreeCon();
+    int i;
+    if (!c) return NULL;
+    c->wait = NULL;
+    c->key = 0;
+    c->found = FALSE;
+    c->open = 0;
+    c->in = c->out = 0;
+    for (i = 0; i < 6; i++) c->seen[i] = 0;
+    CopyStr(c->cmd, cmd, sizeof c->cmd);
+    if (cmd[0] == LOOK) return StartChild(c) ? c : NULL;
+    c->in = ConHandle(c, TRUE);
+    c->out = ConHandle(c, FALSE);
+    if (c->in && c->out) {
+        c->open = 2;
+        if (StartChild(c)) return c;
+        c->open = 0;
+    }
+    DropHandle(c->in);
+    DropHandle(c->out);
+    return NULL;
+}
+
+/* Starts cmd on the Pi. */
+static BOOL StartRun(const char *cmd, int kind, BOOL copyAfter, const char *suffix)
+{
+    long dummy;
+
+    if (runState != 0) return FALSE;
+
+    /* What the last run record says now, to tell afterwards whether this
+       run wrote a new one. */
+    if (kind == RUN_TASK) ReadLastRun(lastRunBefore, sizeof lastRunBefore, &dummy, NULL, 0);
+
+    lineLen = 0; escState = 0; u8need = 0; crPending = FALSE;
+    sawNoCommand = sawNoRunner = sawNoService = FALSE;
+    runRc = -1; stopAsked = FALSE; stopAt = cutAt = rcAt = 0;
+    cur = Launch(cmd);
+    if (!cur) {
+        AddLog("Could not start a Shell to run the command. If earlier runs never");
+        AddLog("ended, close this window and open it again.");
+        return FALSE;
+    }
+    runKind = kind;
+    if (kind == RUN_SERVER) { serverLines = 0; serverState = 1; }
+    DateStamp(&runStart);
+    copyAfterRun = copyAfter;
+    copySuffix = suffix;
+    runState = 1;
+    logFollow = TRUE;
+    UpdateButtons();
+    if (kind < RUN_MOUNT) AddLog(RULE);
+    if (cmd[0] != LOOK) AddLog(cmd);
+    if (kind < RUN_MOUNT) AddLog(RULE);
+    folderNo = 0;
+    folderWas[0] = 0;
+    Doing(kind == RUN_MOUNT ? "Mounting the Pi's drive" : kind == RUN_NAMES ? "Asking how long names may be" : kind == RUN_SERVER ? "Asking the download server"
+          : kind == RUN_INFO ? "Asking the Pi" : "Starting on the Pi");
+    ShowDoing(0);
+    StartTimer();
+    return TRUE;
+}
+
+/* Over once our second process has gone: it goes when the command has ended.
+   The count of handles is not asked, as not every Kickstart's Shell closes
+   all it opened. */
+static BOOL RunOver(void)
+{
+    return (runState == 1 && (!cur || !cur->busy)) ? TRUE : FALSE;
+}
+
+static void FinishRun(void)
+{
+    static char line[LINE_SIZE], result[LINE_SIZE], when[64];
+    long code, fileCode;
+    BOOL never;
+
+    if (lineLen > 0) LineDone();              /* a last line with no newline */
+    if (runKind == RUN_NAMES) {
+        BOOL late = stepLate;
+        stepLate = FALSE;
+        runState = 0;
+        cur = NULL;
+        NamesNext(late);
+        if (runState == 0) UpdateButtons();
+        return;
+    }
+    if (runKind == RUN_MOUNT) {
+        BOOL looked = (cur && cur->found) ? TRUE : FALSE;
+        runState = 0;
+        cur = NULL;
+        MountNext(looked);
+        if (runState == 0) UpdateButtons();
+        return;
+    }
+    code = runRc;
+    never = (code < 0 && (sawNoCommand || sawNoRunner || sawNoService)) ? TRUE : FALSE;
+    result[0] = 0;
+    /* all.sh's own record, if this run wrote one: its one-line result, and
+       its exit code where the last line went missing. */
+    if (runKind == RUN_TASK && !piDeaf && ReadLastRun(when, sizeof when, &fileCode, result, sizeof result)
+        && strcmp(when, lastRunBefore)) {
+        if (code < 0) code = fileCode;
+    } else {
+        result[0] = 0;
+    }
+
+    CopyStr(line, "Finished after ", sizeof line);
+    AppendDuration(line, ElapsedSeconds(), sizeof line);
+    AppendStr(line, " - ", sizeof line);
+    if (never) CopyStr(line, "It could not start. The Output page says what to do.", sizeof line);
+    else if (code < 0) AppendStr(line, stopAt ? "stopped" : "it broke off before the end", sizeof line);
+    else {
+        AppendStr(line, ExitMeaning(code), sizeof line);
+        if (code > 0 && code != 130) {
+            AppendStr(line, " (code ", sizeof line);
+            AppendNum(line, code, sizeof line);
+            AppendStr(line, ")", sizeof line);
+        }
+    }
+    AddLog(RULE);
+    if (result[0]) AddLog(result);
+    AddLog(line);
+    if (runKind == RUN_SERVER && !never && code >= 0 && code != 130)
+        SetStatus(code == 0 ? "The download server is working." : "Downloads would not work just now. The Server page says why.");
+    else SetStatus(line);
+    if (never) {
+        const char *a, *b;
+        if (sawNoCommand) {
+            a = "The Amiga could not run the Pi command. Check \"Pi command\" on the";
+            b = "Set-up page: it is what you type in a Shell to run a Pi program.";
+        } else if (sawNoRunner) {
+            a = "The Pi has no " RUNNER " in the scripts folder. Check \"Scripts folder\"";
+            b = "and \"Pi folder\" on the Set-up page: together they are the full path.";
+        } else {
+            a = "The A314 did not answer. Is the Pi running? It needs a minute or so";
+            b = "after switching on. Then try again.";
+        }
+        AddLog(a);
+        AddLog(b);
+        if (runKind == RUN_SERVER) {
+            serverLines = 0;
+            CopyStr(serverLine[serverLines++], a, sizeof serverLine[0]);
+            CopyStr(serverLine[serverLines++], b, sizeof serverLine[0]);
+        }
+    }
+    runState = 0;
+    cur = NULL;
+    if (runKind == RUN_SERVER) {
+        serverState = code == 0 ? 2 : 3;
+        if (code != 0 && serverLines == 0)
+            CopyStr(serverLine[serverLines++], "The check did not finish. The Output page has what it said.", sizeof serverLine[0]);
+        Redraw(pnServer);
+    }
+    UpdateButtons();
+
+    if (copyAfterRun) {
+        copyAfterRun = FALSE;
+        if (code == 0 || code == 5) DoCopy(copySuffix);
+        else if (code == 2) AddLog("Nothing new was built, so there is nothing new to copy.");
+        else AddLog("The copy to the Amiga was skipped, because the run did not finish.");
+    }
+}
+
+/* Lets go of a run that will not end, whatever it is waiting for. Its console
+   keeps telling it "end of file", so that it goes when it can, and nothing of
+   it is shown any more. The Pi is told by another way to stop the script. */
+static void LetGo(void)
+{
+    static char line[LINE_SIZE], cmd[CMD_SIZE];
+    struct Con *c = cur;
+    int i;
+    if (runState != 1 || !c) return;
+    if (c->busy) {
+        c->key = 3;
+        AnswerWait(c);
+        if (runKind >= RUN_MOUNT) stepLate = TRUE;
+        cur = NULL;
+        if (runKind >= RUN_MOUNT) { FinishRun(); return; }
+        if (lineLen > 0) LineDone();
+        piDeaf = runRc < 0 ? TRUE : FALSE;      /* its script did not end either */
+        AddLog("The Pi command on this Amiga did not end, so this window has let go of it.");
+        if (runRc < 0 && BuildStop(cmd, sizeof cmd) && Launch(cmd))
+            AddLog("The Pi has been told separately to stop the run.");
+        CopyStr(line, "(If you report this: open ", sizeof line);
+        AppendNum(line, c->open, sizeof line);
+        AppendStr(line, ", packets", sizeof line);
+        for (i = 0; i < 6; i++) { AppendStr(line, " ", sizeof line); AppendNum(line, c->seen[i], sizeof line); }
+        AppendStr(line, ")", sizeof line);
+        AddLog(line);
+    }
+    FinishRun();
+}
+
+/* Stop, during a run: types Ctrl-C, which the pi command passes on. Pressed
+   again, tells the pi command its input has ended, which cuts the run off.
+   If that does not end it within a few seconds either, RunTick() lets go. */
+#define CUT_WAIT 5
+static void StopRun(void)
+{
+    if (!cur) return;
+    if (!stopAt) {
+        stopAt = ElapsedSeconds() + 1;                  /* never 0 */
+        cur->key = 1;
+        AddLog("Stop: asking the Pi to stop (as Ctrl-C does). It finishes tidily first.");
+        SetStatusBar("Stopping...", BAR_BUSY);
+    } else if (!cutAt) {
+        cutAt = ElapsedSeconds() + 1;
+        cur->key = 3;
+        AddLog("Stop: cutting the run off.");
+    } else return;
+    AnswerWait(cur);
+}
+
+/* On each tick of the timer: the answer to "is a key waiting?", for every
+   console, or the pi command would never end. */
+static void AnswerWaits(void)
+{
+    int i;
+    for (i = 0; i < CONS; i++) AnswerWait(&con[i]);
+}
+
+/* On each tick of the timer during a run */
+static void RunTick(void)
+{
+    static char status[LINE_SIZE];
+    long now = ElapsedSeconds();
+    if (runState != 1 || RunOver()) return;
+    if ((runKind == RUN_MOUNT && now >= 30) || (runKind == RUN_NAMES && now >= 10)) { LetGo(); return; }
+    if ((cutAt && now >= cutAt + CUT_WAIT) || (rcAt && now >= rcAt + CUT_WAIT)) {
+        LetGo();
+        return;
+    }
+    if (!stopAt) {
+        if (lineLen > 0 && (runKind == RUN_TASK || runKind == RUN_INFO)) { lineBuf[lineLen] = 0; NoteLine(lineBuf); }
+        ShowDoing(now);
+        return;
+    }
+    CopyStr(status, "Stopping ", sizeof status);
+    AppendDuration(status, now, sizeof status);
+    if (!cutAt && now >= stopAt + 15) AppendStr(status, ". Stop again cuts it off at once.", sizeof status);
+    SetStatusBar(status, BAR_BUSY);
+}
+
+/* ================================================================== */
+/* Button actions                                                      */
+/* ================================================================== */
+enum { ID_ADVANCED = -1, ID_NONE = 0, ID_START, ID_STOP, ID_COPY, ID_STATUS, ID_SERVER, ID_SAVE, ID_LOG, ID_MOUNT, ID_NAMES,
+       ID_TOOL = 20 };
+static BOOL wantQuit = FALSE;
+static void DoAction(int id);
+
+/* Settings changed but not saved: the run would not see them. */
+static BOOL OfferSaveFirst(void)
+{
+    long r;
+    if (!AnySettingChanged()) return TRUE;
+    r = Ask("_Save and run|_Run without saving|_Cancel",
+                "Some settings have changed but are not saved yet.\n"
+                "The scripts read retroplay.conf, so this run would\n"
+                "not see them.");
+    if (r == 1) return SaveConf();
+    return r == 2 ? TRUE : FALSE;
+}
+
+static void DoStart(void)
+{
+    static char cmd[CMD_SIZE], why[LINE_SIZE];
+    BOOL simple = advanced ? FALSE : TRUE;
+    BOOL copy = V(chkCopyAfter) ? TRUE : FALSE;
+    BOOL ok;
+    long task = V(rdTask);
+
+    ok = simple ? BuildSimple(cmd, sizeof cmd, why, sizeof why)
+                : BuildAdvanced(cmd, sizeof cmd, why, sizeof why);
+    if (!ok) { Ask("_OK", why); return; }
+    if (!simple && !(TB(task) & MASK_COPY)) copy = FALSE;   /* only after a build */
+    if (copy && !T(strCopyDest)[0]) {
+        Ask("_OK", "\"Copy after a build\" is ticked, but no\n"
+                       "drawer is chosen yet. Choose one beside \"Copy into\".");
+        return;
+    }
+    if (!OfferSaveFirst()) return;
+    if (StartRun(cmd, RUN_TASK, copy, copy ? CopySuffixFor(simple) : NULL) && page != P_OUT) GoPage(P_OUT);
+}
+
+/* The tools only look, or do one small job; they never lead to a copy. */
+static void DoInfo(const char *option, int kind)
+{
+    static char cmd[CMD_SIZE], why[LINE_SIZE];
+    if (!BuildInfo(cmd, sizeof cmd, option, why, sizeof why)) { Ask("_OK", why); return; }
+    if (StartRun(cmd, kind, FALSE, NULL)) {
+        int p = kind == RUN_SERVER ? P_SERVER : P_OUT;
+        if (page != p) GoPage(p);
+    }
+}
+
+static void DoSave(void)
+{
+    if (SaveConf()) {
+        if (SavePrefs()) SetStatus("Saved. (retroplay.conf, and this window's own choices)");
+        else AddLog("Could not write " N_PREFS " - is the disk write-protected?");
+    }
+}
+
+static void SaveLog(void)
+{
+    BPTR fh = Open((STRPTR)fOutput, MODE_NEWFILE);
+    BOOL ok = fh ? TRUE : FALSE;
+    int i;
+    for (i = 0; ok && i < nLog; i++) ok = (PutText(fh, logLine[i] + 1) && PutText(fh, "\n")) ? TRUE : FALSE;
+    if (fh && !CloseOK(fh)) ok = FALSE;
+    SetStatus(ok ? "Saved as " N_OUTPUT " in this program's folder." : "Could not write " N_OUTPUT);
+}
+
+
+/* ================================================================== */
+/* Mount Pi                                                            */
+/* ================================================================== */
+/* The drive's name as DOS wants it, with its colon, which is put back into
+   the field too. FALSE if it can't be one. */
+static BOOL DriveName(char *out, int size)
+{
+    const char *s = T(strDrive);
+    int n = 0;
+    while (*s == ' ') s++;
+    while (s[n] && s[n] != ':' && s[n] != ' ') {
+        unsigned char c = (unsigned char)s[n];
+        if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-')) return FALSE;
+        n++;
+    }
+    if (n < 1 || n > 30 || (s[n] == ':' && s[n + 1] && s[n + 1] != ' ')) return FALSE;
+    CopyStr(out, s, size);
+    out[n] = 0;
+    AppendStr(out, ":", size);
+    if (strcmp(out, T(strDrive))) SetT(strDrive, out);
+    return TRUE;
+}
+
+static void RefreshTaskPage(void);
+
+static const char badDrive[] = "The Pi drive on the Set-up page has to be a drive's\n"
+                               "name, such as PI0:\n\n"
+                               "Letters, digits, _ and - only, and no more than 30.";
+
+/* Shows what LoadConf() read in the controls that are there already. */
+static void ReloadConf(void)
+{
+    struct Setting *s;
+    int i;
+    LoadConf();
+    for (s = settings; s->key; s++) {
+        if (s->page == PG_NONE || !s->obj) continue;
+        SettingBaseline(s);
+        switch (s->kind) {
+        case K_CHOICE:
+            s->cyc[s->nvalues] = NULL;
+            if (s->init == s->nvalues) {
+                CopyStr(s->keepLabel, "As it is: ", sizeof s->keepLabel);
+                AppendStr(s->keepLabel, s->raw, sizeof s->keepLabel);
+                s->cyc[s->nvalues] = s->keepLabel;
+                s->cyc[s->nvalues + 1] = NULL;
+            }
+            s->obj->val = s->init;
+            break;
+        case K_LIST:
+            for (i = 0; s->values[i] && i < MAX_LIST; i++) s->box[i]->val = (s->init >> i) & 1;
+            break;
+        case K_TEXT:
+            SetT(s->obj, s->raw);
+            break;
+        default:
+            s->obj->val = s->init;
+        }
+    }
+    ShowConfNote();
+    RefreshTaskPage();
+    if (win && overlay == OV_NONE) DrawPage();
+}
+
+/* Another whdsync folder on the Set-up page has settings of its own. Changes
+   not saved yet are kept, and go into that folder's file. */
+static void CheckBase(void)
+{
+    if (!strcmp(confBase, prefBase)) return;
+    SetConfPaths();
+    if (!AnySettingChanged()) ReloadConf();
+}
+
+/* Are both on one disk? Unsure counts as yes. */
+static BOOL SameDisk(const char *a, const char *b)
+{
+    BPTR la = Lock((STRPTR)a, ACCESS_READ), lb = Lock((STRPTR)b, ACCESS_READ);
+    BOOL same = TRUE;
+    if (la && lb && ((struct FileLock *)BADDR(la))->fl_Volume != ((struct FileLock *)BADDR(lb))->fl_Volume) same = FALSE;
+    if (la) UnLock(la);
+    if (lb) UnLock(lb);
+    return same;
+}
+
+/* Is dir the whdsync folder? */
+static BOOL HasScripts(const char *dir)
+{
+    static char p[PATH_SIZE];
+    if (JoinPath(dir, "start.sh", p, sizeof p) && Exists(p)) return TRUE;
+    return (JoinPath(dir, "scripts/start.sh", p, sizeof p) && Exists(p)) ? TRUE : FALSE;
+}
+
+/* The Pi's /etc/opt/a314/a314fs.conf goes by. Its entry is called PI0, whatever
+   the drive is called on the Amiga; "path" is the folder it shows. */
+static BOOL inPI0 = FALSE;
+static void MountLine(const char *line)
+{
+    const char *p = strstr(line, "\"PI0\""), *e;
+    if (p) inPI0 = TRUE; else p = line;
+    if (!inPI0 || mountPath[0] || !(p = strstr(p, "\"path\"")) || !(p = strchr(p + 6, '"'))) return;
+    e = strchr(++p, '"');
+    if (!e || e - p >= PATH_SIZE) return;
+    CopyStr(mountPath, p, sizeof mountPath);
+    mountPath[e - p] = 0;
+    if (e - p > 1 && mountPath[e - p - 1] == '/') mountPath[e - p - 1] = 0;
+}
+
+/* Does the mount list have an entry for this drive? (name without colon) */
+static BOOL ListHasDrive(const char *file, const char *name)
+{
+    static char line[LINE_SIZE];
+    int n = (int)strlen(name), i;
+    BOOL found = FALSE;
+    if (!Exists(file) || !OpenLines(file)) return FALSE;
+    while (!found && GetLine(line, sizeof line)) {
+        const char *p = line;
+        while (*p == ' ' || *p == '\t') p++;
+        for (i = 0; i < n; i++) if ((p[i] | 32) != (name[i] | 32)) break;
+        if (i == n && p[n] == ':') found = TRUE;
+    }
+    CloseLines();
+    return found;
+}
+
+#define OWN_LIST "RAM:whdsync-mountlist"
+/* The entry the A314 software comes with, under the name chosen here */
+static BOOL WriteOwnList(const char *drive)
+{
+    BPTR fh = Open((STRPTR)OWN_LIST, MODE_NEWFILE);
+    BOOL ok;
+    if (!fh) return FALSE;
+    ok = (PutText(fh, drive)
+          && PutText(fh, "    FileSystem      = l:a314fs\n"
+                         "        Device          = a314.device\n"
+                         "        Unit            = 0\n"
+                         "        Surfaces        = 1\n"
+                         "        BlocksPerTrack  = 10\n"
+                         "        Reserved        = 2\n")
+          && PutText(fh, "        LowCyl          = 0\n"
+                         "        HighCyl         = 100\n"
+                         "        StackSize       = 1000\n"
+                         "        Mount           = 1\n"
+                         "        DosType         = 0x33313400\n"
+                         "#\n")) ? TRUE : FALSE;
+    return (CloseOK(fh) && ok) ? TRUE : FALSE;
+}
+
+/* The next way to mount it that this Amiga has. FALSE if there is none. */
+static BOOL TryMount(const char *drive)
+{
+    static char cmd[CMD_SIZE], file[PATH_SIZE], name[36];
+    static const char *const from[] = { "DEVS:Mountlist", "DEVS:a314fs-mountlist", OWN_LIST };
+    int t;
+    CopyStr(name, drive, sizeof name);
+    name[strlen(name) - 1] = 0;
+    while ((t = mountTry++) < 5) {
+        CopyStr(cmd, "Mount ", sizeof cmd);
+        if (t < 2) {                                    /* 2.1 and later: a file for each drive */
+            if (!v36 || !JoinPath(t ? "SYS:Storage/DOSDrivers" : "DEVS:DOSDrivers", name, file, sizeof file)
+                || !Exists(file)) continue;
+            AppendStr(cmd, file, sizeof cmd);
+        } else {
+            if (t < 4 && !ListHasDrive(from[t - 2], name)) continue;
+            if (t == 4 && (!Exists("L:a314fs") || !Exists("DEVS:a314.device") || !WriteOwnList(drive))) continue;
+            AppendStr(cmd, drive, sizeof cmd);
+            AppendStr(cmd, " FROM ", sizeof cmd);
+            AppendStr(cmd, from[t - 2], sizeof cmd);
+        }
+        mountStep = M_MOUNT;
+        return StartRun(cmd, RUN_MOUNT, FALSE, NULL);
+    }
+    return FALSE;
+}
+
+static void MountFailed(const char *a, const char *b)
+{
+    AddLog(a);
+    if (b) AddLog(b);
+    SetStatus("The Pi's drive is not mounted. The Output page says why.");
+}
+
+/* Mounted, and it answers: point the rest of the window at it. */
+static void Mounted(const char *drive)
+{
+    static char dir[PATH_SIZE], text[LINE_SIZE], quest[LINE_SIZE];
+    const char *sub = T(strPiScripts);
+    int n, then = mountThen;
+
+    CopyStr(text, drive, sizeof text);
+    AppendStr(text, " is mounted.", sizeof text);
+    if (mountPath[0]) {
+        AppendStr(text, " It is the folder ", sizeof text);
+        AppendStr(text, mountPath, sizeof text);
+        AppendStr(text, " on the Pi.", sizeof text);
+    }
+    AddLog(text);
+    CopyStr(text, drive, sizeof text);
+    AppendStr(text, " is mounted.", sizeof text);
+    SetStatus(text);
+    piDeaf = FALSE;
+
+    if (sub[0] != '/' && JoinPath(drive, sub, dir, sizeof dir) && HasScripts(dir)) {
+        /* The scripts are on the drive: then both sides have to mean the same folder */
+        if (mountPath[0] && strcmp(mountPath, T(strPiHome)) && IsSafeFieldText(mountPath)) {
+            CopyStr(quest, "On the Pi, this drive is the folder\n   ", sizeof quest);
+            AppendStr(quest, mountPath, sizeof quest);
+            AppendStr(quest, "\nbut \"Pi folder\" on the Set-up page is\n   ", sizeof quest);
+            AppendStr(quest, T(strPiHome), sizeof quest);
+            AppendStr(quest, "\n\nThe scripts are on this drive. Change it?", sizeof quest);
+            if (Ask("_Change it|_Leave it", quest) == 1) {
+                SetT(strPiHome, mountPath);
+                AddLog2("Pi folder is now ", mountPath);
+            }
+        }
+        /* This program is somewhere else on the Amiga, and nothing was set.
+           If the scripts are there too, it is a copy the Pi knows nothing of. */
+        if ((!prefBase[0] || !strcmp(prefBase, "PROGDIR:"))) {
+            static char own[PATH_SIZE];
+            BaseFolder(own, sizeof own);
+            if (!HasScripts(own) || (!SameDisk(own, dir)
+                && Ask("_Use the Pi's|_Leave it", "There is a whdsync folder beside this program, and one\n"
+                       "on the Pi's drive. The Pi uses the one on its drive.\n\n"
+                       "Show and save the settings of that one from now on?") == 1)) {
+                n = (int)strlen(dir);
+                if (n > 8 && !strcmp(dir + n - 8, "/scripts")) dir[n - 8] = 0;
+                SetT(strBase, dir);
+                AddLog2("The whdsync folder, from here, is now ", dir);
+            }
+        }
+    }
+    CheckBase();
+    if (!confFound && !AnySettingChanged()) ReloadConf();
+    RefreshTaskPage();
+    CopyStr(text, drive, sizeof text);
+    AppendStr(text, " is mounted, and answers.", sizeof text);
+    SetStatus(text);
+    mountThen = 0;
+    if (then) DoAction(then);
+}
+
+/* A step has ended: what it found decides the next. */
+static void MountNext(BOOL looked)
+{
+    static char drive[36], look[40];
+    BOOL late = stepLate;
+    stepLate = FALSE;
+    if (mountStep == M_MOUNT && Exists(OWN_LIST)) DeleteFile((STRPTR)OWN_LIST);
+    if (stopAt) { AddLog("Mount Pi: stopped."); SetStatus("Stopped."); return; }
+    if (!DriveName(drive, sizeof drive)) { MountFailed("The name of the Pi drive was changed meanwhile.", NULL); return; }
+    if (mountStep == M_ASK) {
+        if (sawNoCommand) {
+            MountFailed("The Amiga could not run the Pi command. Check \"Pi command\" on the",
+                        "Set-up page: it is what you type in a Shell to run a Pi program.");
+            return;
+        }
+        if (sawNoService || late) {
+            MountFailed("The Pi does not answer yet, so nothing was mounted. It needs a minute or",
+                        "so after switching on. Then press \"Mount Pi\" again.");
+            return;
+        }
+    }
+    if (mountStep == M_LOOK) {
+        if (looked) { Mounted(drive); return; }
+        AddLog2(late ? "It is in the Amiga's list, but does not answer: " : "It is in the Amiga's list, but can't be read: ", drive);
+        MountFailed("The A314's file system gives up when the Pi was not ready as it was mounted.",
+                    "Restart the Amiga, wait until the Pi is up, and press \"Mount Pi\" again.");
+        return;
+    }
+    if (NameThere(drive)) {
+        mountStep = M_LOOK;
+        look[0] = LOOK;
+        CopyStr(look + 1, drive, sizeof look - 1);
+        if (!StartRun(look, RUN_MOUNT, FALSE, NULL)) MountFailed("Could not look at the drive.", NULL);
+        return;
+    }
+    if (TryMount(drive)) return;
+    if (runState != 0) return;
+    if (!Exists("L:a314fs") || !Exists("DEVS:a314.device"))
+        MountFailed("The A314 software is not complete on this Amiga: L:a314fs and",
+                    "DEVS:a314.device are needed. Copy them from the A314 release.");
+    else MountFailed("The Amiga's Mount command did not take it. What it said is above.", NULL);
+}
+
+/* then: the button that needed the drive, to go on with afterwards; or 0 */
+static void StartMount(int then)
+{
+    static char drive[36], cmd[CMD_SIZE];
+    if (runState != 0) return;
+    if (!DriveName(drive, sizeof drive)) { Ask("_OK", badDrive); return; }
+    if (!T(strPiCmd)[0] || !IsSafeFieldText(T(strPiCmd))) {
+        Ask("_OK", "Set the Pi command on the Set-up page first.\nWith the A314 software it is: pi");
+        return;
+    }
+    mountThen = then;
+    mountTry = 0;
+    stepLate = FALSE;
+    mountPath[0] = 0;
+    inPI0 = FALSE;
+    if (page != P_OUT) GoPage(P_OUT);
+    AddLog(RULE);
+    AddLog2("Mount Pi: first, does the Pi answer? Then ", drive);
+    mountStep = M_ASK;
+    CopyStr(cmd, T(strPiCmd), sizeof cmd);
+    AppendStr(cmd, " cat /etc/opt/a314/a314fs.conf", sizeof cmd);
+    StartRun(cmd, RUN_MOUNT, FALSE, NULL);
+}
+
+/* Before anything that works on the Pi's drive. FALSE: not now (it is being
+   mounted first, and id follows by itself). */
+static BOOL goWithout = FALSE;
+static BOOL DriveReady(int id)
+{
+    static char drive[36], text[LINE_SIZE];
+    long r;
+    if (DriveName(drive, sizeof drive) && NameThere(drive)) return TRUE;
+    if (goWithout && id != ID_START) return TRUE;    /* Start asks every time */
+    CopyStr(text, "The Pi's drive ", sizeof text);
+    AppendStr(text, T(strDrive), sizeof text);
+    AppendStr(text, " is not mounted on this Amiga.\nIt is where the settings and the finished games are.", sizeof text);
+    r = Ask("_Mount Pi|_Go on without|_Cancel", text);
+    if (r == 1) StartMount(id);
+    if (r == 2) goWithout = TRUE;
+    return r == 2 ? TRUE : FALSE;
+}
+/* ================================================================== */
+/* A folder with artwork of your own                                   */
+/* It is picked on the Pi's drive as this Amiga sees it; the settings  */
+/* hold it as the Pi knows it.                                         */
+/* ================================================================== */
+/* The way from the top of its disk down to a drawer: "whdsync/my art".
+   Lets go of the lock. */
+static BOOL WayDown(BPTR lock, char *out, int size)
+{
+    static char below[PATH_SIZE];
+    struct FileInfoBlock *fib = NewFib();
+    BOOL ok = fib ? TRUE : FALSE;
+    out[0] = 0;
+    while (ok && lock) {
+        BPTR up = ParentDir(lock);
+        if (up) {
+            CopyStr(below, out, sizeof below);
+            ok = (Examine(lock, fib) && CopyStr(out, (const char *)fib->fib_FileName, size)
+                  && (!below[0] || (AppendStr(out, "/", size) && AppendStr(out, below, size)))) ? TRUE : FALSE;
+        }
+        UnLock(lock);
+        lock = up;
+    }
+    if (lock) UnLock(lock);
+    FreeFib(fib);
+    return ok;
+}
+
+/* The folder on the Pi that is the top of its drive here */
+static const char *PiTop(void) { return mountPath[0] ? mountPath : T(strPiHome); }
+
+/* PI0:my_art -> /home/pi/my_art. FALSE: it is not on the Pi's drive. */
+static BOOL AmigaToPi(const char *pick, char *out, int size)
+{
+    static char drive[36], way[PATH_SIZE], top[PATH_SIZE], back[PATH_SIZE];
+    BPTR a, b;
+    BOOL same;
+    int n;
+    if (!DriveName(drive, sizeof drive) || !NameThere(drive)) return FALSE;
+    a = Lock((STRPTR)pick, ACCESS_READ);
+    b = Lock((STRPTR)drive, ACCESS_READ);
+    same = (a && b && ((struct FileLock *)BADDR(a))->fl_Volume == ((struct FileLock *)BADDR(b))->fl_Volume) ? TRUE : FALSE;
+    if (!same) { if (a) UnLock(a); if (b) UnLock(b); return FALSE; }
+    if (!WayDown(b, top, sizeof top)) { UnLock(a); return FALSE; }
+    if (!WayDown(a, way, sizeof way)) return FALSE;
+    /* top is only something when the drive's name is an assign to a drawer */
+    n = (int)strlen(top);
+    if (n) {
+        if (strncmp(way, top, n) || (way[n] && way[n] != '/')) return FALSE;
+        CopyStr(back, way + n + (way[n] ? 1 : 0), sizeof back);
+        CopyStr(way, back, sizeof way);
+    }
+    /* it has to be there by that name too */
+    if (way[0] && (!JoinPath(drive, way, back, sizeof back) || !Exists(back))) return FALSE;
+    if (!CopyStr(out, PiTop(), size)) return FALSE;
+    if (!way[0]) return TRUE;
+    if (out[0] && out[strlen(out) - 1] != '/' && !AppendStr(out, "/", size)) return FALSE;
+    return AppendStr(out, way, size);
+}
+
+/* And back, for where the file selector opens */
+static void PiToAmiga(const char *pi, char *out, int size)
+{
+    static char drive[36], base[PATH_SIZE];
+    const char *top = PiTop();
+    int n = (int)strlen(top);
+    BOOL ok = FALSE;
+    if (!DriveName(drive, sizeof drive)) drive[0] = 0;
+    while (n > 0 && top[n - 1] == '/') n--;
+    if (strchr(pi, ':')) ok = CopyStr(out, pi, size);
+    else if (pi[0] && pi[0] != '/') {
+        BaseFolder(base, sizeof base);
+        ok = JoinPath(base, pi, out, size);
+    } else if (!strncmp(pi, top, n) && pi[n] == '/') ok = JoinPath(drive, pi + n + 1, out, size);
+    if (!ok || !Exists(out)) CopyStr(out, drive, size);
+}
+
+static const char notOnPi[] = "This folder has to be on the Pi's drive, because it is\n"
+                              "the Pi that adds the artwork.\n\n"
+                              "Copy your artwork to a drawer there, and choose that.";
+
+static void BrowseOther(struct Widget *w)
+{
+    static char pick[PATH_SIZE], pi[PATH_SIZE], drive[36];
+    if (!DriveName(drive, sizeof drive)) { Ask("_OK", badDrive); return; }
+    if (!NameThere(drive)) {
+        if (runState != 0) Ask("_OK", "The Pi's drive is not mounted on this Amiga.");
+        else if (Ask("_Mount Pi|_Cancel", "The folder is chosen on the Pi's drive, which is not\n"
+                                          "mounted on this Amiga yet.") == 1) StartMount(0);
+        return;
+    }
+    PiToAmiga(T(w), pick, sizeof pick);
+    if (!PickDrawer("Your own artwork, on the Pi's drive", pick, pi, sizeof pi)) return;
+    CopyStr(pick, pi, sizeof pick);
+    if (!AmigaToPi(pick, pi, sizeof pi)) { Ask("_OK", notOnPi); return; }
+    if ((int)strlen(pi) > w->size || !IsSafeFieldText(pi)) {
+        Ask("_OK", "The name of this folder can't go into retroplay.conf.\n"
+                   "Use letters, digits, spaces and / . _ - + , : = @ % ~");
+        return;
+    }
+    SetT(w, pi);
+    OnChange(w);
+}
+
+/* Before saving: a name typed the Amiga's way, PI0:my_art. FALSE: it can't be. */
+static BOOL OtherForPi(void)
+{
+    static char pi[PATH_SIZE];
+    const char *t = T(strOther);
+    if (t[0] == '/' || !strchr(t, ':')) return TRUE;
+    if (AmigaToPi(t, pi, sizeof pi)) { SetT(strOther, pi); return TRUE; }
+    Ask("_OK", notOnPi);
+    return FALSE;
+}
+
+/* ================================================================== */
+/* Does the drive the games go to take long names?                     */
+/* A PFS3 drive cuts names off after 31 characters until it is told    */
+/* otherwise, once, with PFS3's own command setfnsize. That counts one */
+/* more than fits in a name: 107 is 106 characters.                    */
+/* ================================================================== */
+#define NAMES_MAX 107
+enum { N_ASK, N_SET, N_PROVE };
+static int namesStep = N_ASK, namesThen = 0;
+static long namesNow = 0;                    /* what it answered; 0 not a number */
+static BOOL namesNo = FALSE;                 /* not a PFS3 drive */
+static char namesDrive[64], namesDone[64];   /* asked now; and settled, until this program ends */
+
+/* What setfnsize said */
+static void NamesLine(const char *line)
+{
+    static const char is[] = "filename size is now ";
+    const char *p = strstr(line, is);
+    if (p) Digits(p + sizeof is - 1, &namesNow);
+    if (strstr(line, "not supported")) namesNo = TRUE;
+}
+
+/* The drive of "Copy into": all up to its colon. */
+static BOOL DestDrive(char *out, int size)
+{
+    const char *d = T(strCopyDest), *c = strchr(d, ':'), *p;
+    int n = c ? (int)(c - d) + 1 : 0;
+    if (n < 2 || n >= size) return FALSE;
+    for (p = d; p < c; p++) if (*p == '"' || *p == '*' || *p == '/') return FALSE;
+    CopyStr(out, d, size);
+    out[n] = 0;
+    return TRUE;
+}
+
+static BOOL SameName(const char *a, const char *b)
+{
+    for (; *a && *b; a++, b++) {
+        int x = *a, y = *b;
+        if (x >= 'A' && x <= 'Z') x += 32;
+        if (y >= 'A' && y <= 'Z') y += 32;
+        if (x != y) return FALSE;
+    }
+    return *a == *b ? TRUE : FALSE;
+}
+
+static void NamesCmd(char *cmd, int size, BOOL set)
+{
+    BOOL q = strchr(namesDrive, ' ') ? TRUE : FALSE;
+    CopyStr(cmd, q ? "setfnsize \"" : "setfnsize ", size);
+    AppendStr(cmd, namesDrive, size);
+    if (q) AppendStr(cmd, "\"", size);
+    if (set) { AppendStr(cmd, " ", size); AppendNum(cmd, NAMES_MAX, size); }
+}
+
+static BOOL StartNames(int step)
+{
+    static char cmd[CMD_SIZE];
+    namesStep = step;
+    namesNow = 0;
+    namesNo = FALSE;
+    NamesCmd(cmd, sizeof cmd, step == N_SET ? TRUE : FALSE);
+    return StartRun(cmd, RUN_NAMES, FALSE, NULL);
+}
+
+/* Is this about names for PFS? id: the button that was pressed, or 0 */
+static BOOL NamesMatter(int id)
+{
+    BOOL pfs = (!cyFsSetting || V(cyFsSetting) == 0) ? TRUE : FALSE;
+    if (id != ID_START) return pfs;
+    if (!V(chkCopyAfter)) return FALSE;                  /* nothing goes to the Amiga */
+    if (advanced) {
+        long task = TB(V(rdTask));
+        if (!(task & MASK_COPY)) return FALSE;
+        if ((task & MASK_FS) && V(cyFs)) pfs = V(cyFs) == 1 ? TRUE : FALSE;
+    }
+    return pfs;
+}
+
+/* Before games are copied, and when PFS or the drawer for them is chosen.
+   FALSE: it is being asked first, and id follows by itself. */
+static BOOL NamesReady(int id)
+{
+    if (!v36 || runState != 0 || !NamesMatter(id) || !DestDrive(namesDrive, sizeof namesDrive)) return TRUE;
+    if (SameName(namesDrive, namesDone) || !NameThere(namesDrive)) return TRUE;
+    namesThen = id;
+    return StartNames(N_ASK) ? FALSE : TRUE;
+}
+
+/* The button on the Tools page: always asks */
+static void CheckNames(void)
+{
+    if (!v36) { Ask("_OK", "The command for this, setfnsize, needs Kickstart 2.04\nor newer."); return; }
+    if (!DestDrive(namesDrive, sizeof namesDrive)) {
+        Ask("_OK", "Choose the drawer for the games first, beside\n\"Copy into\" on the Copy page.");
+        return;
+    }
+    if (!NameThere(namesDrive)) { Ask("_OK", "The drive in \"Copy into\" is not there."); return; }
+    namesThen = 0;
+    if (page != P_OUT) GoPage(P_OUT);
+    StartNames(N_ASK);
+}
+
+/* The end of it: a line about the drive, and on with what was waiting. */
+static void NamesSettled(const char *what)
+{
+    static char text[LINE_SIZE];
+    int then = namesThen;
+    CopyStr(text, namesDrive, sizeof text);
+    AppendStr(text, what, sizeof text);
+    AddLog(text);
+    SetStatus(text);
+    CopyStr(namesDone, namesDrive, sizeof namesDone);
+    namesThen = 0;
+    if (then) DoAction(then);
+}
+
+/* A step has ended. late: it did not, in time. */
+static void NamesNext(BOOL late)
+{
+    static char text[LINE_SIZE], cmd[CMD_SIZE];
+    long r;
+    if (stopAt) { namesThen = 0; AddLog("Stopped."); SetStatus("Stopped."); return; }
+    /* The Shell says "Unknown command" in the Amiga's own language, so look too */
+    if (sawNoCommand || (!late && namesStep == N_ASK && !namesNow && !namesNo && !Exists("C:setfnsize"))) {
+        CopyStr(text, "There is no setfnsize command on this Amiga, so this drive\nwas not checked: ", sizeof text);
+        AppendStr(text, namesDrive, sizeof text);
+        AppendStr(text, "\n\n"
+                        "WARNING: if its filename size has not been set to 107,\n"
+                        "copying games with long names could corrupt the drive.\n\n"
+                        "You can download setfnsize from www.aminet.net:\n"
+                        "  https://aminet.net/disk/misc/PFS3_53.lha\n\n"
+                        "Copy ONLY setfnsize from it to C: - the other tools may\n"
+                        "be out of date, and cause problems of their own. This\n"
+                        "window can then check the drive, and set it for you.", sizeof text);
+        AddLog("There is no setfnsize command on this Amiga. It can be downloaded from Aminet:");
+        AddLog("  https://aminet.net/disk/misc/PFS3_53.lha");
+        AddLog("Copy only setfnsize from it to C: and then press \"Check name length\" (Tools).");
+        r = Ask(namesThen ? "_Go on anyway|_Cancel" : "_OK", text);
+        if (namesThen && r == 1) { NamesSettled(": name length not checked, there is no setfnsize."); return; }
+        namesThen = 0;                                   /* not settled: warn again before a copy */
+        SetStatus("Name length not checked: there is no setfnsize command.");
+        return;
+    }
+    if (namesStep == N_SET && !namesNo && !late) {                /* now ask it again, to be sure */
+        if (StartNames(N_PROVE)) return;
+    }
+    if (namesNow >= NAMES_MAX) {
+        NamesSettled(namesStep == N_ASK ? " takes long names, up to 106 characters." : " now takes long names, up to 106 characters.");
+        return;
+    }
+    CopyStr(text, namesDrive, sizeof text);
+    if (namesStep == N_ASK && namesNow > 1) {
+        AppendStr(text, "\ncuts names off after ", sizeof text);
+        AppendNum(text, namesNow - 1, sizeof text);
+        AppendStr(text, " characters. Copying games with\nlonger ones could corrupt the drive, or leave games that\ndon't start.\n\nMake it 106, with this command?\n\n   ", sizeof text);
+        NamesCmd(cmd, sizeof cmd, TRUE);
+        AppendStr(text, cmd, sizeof text);
+        AppendStr(text, "\n\nIt changes none of your files. PFS3 has no way to make it\nless again.", sizeof text);
+        r = Ask(namesThen ? "_Allow long names|_Go on without|_Cancel" : "_Allow long names|_Leave it", text);
+        if (r == 1) {
+            if (StartNames(N_SET)) return;
+            NamesSettled(": setfnsize could not be started.");
+        } else if (r == 2) NamesSettled(" was left as it is: longer names will be cut off.");
+        else { namesThen = 0; SetStatus("Cancelled. Nothing was changed."); }
+        return;
+    }
+    if (namesNo) AppendStr(text, "\nis not a PFS3 drive, so setfnsize can't be used on it.\n\n"
+                                 "An ordinary FFS drive cuts names off after 30 characters.\n"
+                                 "For one of those, set \"Amiga filesystem\" on the\n"
+                                 "Collections page to FFS, and build again.", sizeof text);
+    else if (namesStep != N_ASK) AppendStr(text, " still does not take long names.\nWhat setfnsize said is on the Output page.", sizeof text);
+    else AppendStr(text, late ? ": setfnsize did not answer.\n" : ": setfnsize did not say how long names may be.\nWhat it said is on the Output page.\n", sizeof text);
+    if (!namesNo) AppendStr(text, "\nIf its filename size is not 107, copying games with long\nnames could corrupt the drive.", sizeof text);
+    r = Ask(namesThen ? "_Go on|_Cancel" : "_OK", text);
+    if (namesThen && r != 1) { namesThen = 0; SetStatus("Cancelled. Nothing was changed."); return; }
+    NamesSettled(namesNo ? " is not a PFS3 drive: name length not checked."
+                 : namesStep == N_ASK ? ": name length not known." : " still does not take long names.");
+}
+/* ================================================================== */
+/* What is in the window                                               */
+/* ================================================================== */
+static const char *const helpText[] = {
+    "\1Getting started",
+    "1. Set-up page: check the lines about the Pi, press",
+    "   \"Mount Pi\", then \"Check set-up\".",
+    "2. Press \"Check server\" to see if downloads will work.",
+    "3. Build page: choose a collection and press Start.",
+    "The first build downloads everything and takes many hours.",
+    "After that a run takes minutes.",
+    "",
+    "\1Finding out what something does",
+    "Rest the pointer on it for a moment. A note appears.",
+    "",
+    "\1Simple and advanced",
+    "Tick \"Advanced\" at the bottom left for every task, option",
+    "and setting. Untick it to go back. Nothing is lost.",
+    "",
+    "\1The buttons at the bottom",
+    "Start         Does what the Build page (or the Task page,",
+    "              in advanced) says.",
+    "Stop          Stops the run on the Pi, or a copy. A run",
+    "              finishes tidily first; press Stop again to",
+    "              cut it off. Five seconds later the buttons",
+    "              are back, whatever the Pi does.",
+    "Copy now      Copies games to this Amiga without a build.",
+    "Status        How the last run went, and what is there.",
+    "Check server  Can the download server be reached, does it",
+    "              let us in, and if not, why not, and what to",
+    "              do about it.",
+    "              The answer is on the Server page.",
+    "Save settings Writes your changes to retroplay.conf.",
+    "",
+    "\1What the server's answers mean",
+    "working       Downloads will work.",
+    "banned        Too many connections from your address.",
+    "              Wait; asking again makes the ban longer.",
+    "busy          Another download from your address is open.",
+    "              The server allows one at a time.",
+    "full          All the places for visitors are taken. That",
+    "              is not your doing. Try again later.",
+    "no answer     The server, your router or the Pi's network",
+    "              is down.",
+    "",
+    "\1Settings",
+    "The advanced pages Collections, Artwork, Downloads, Server",
+    "and System hold the settings in retroplay.conf. Only the",
+    "lines you change are changed; the previous file is kept as",
+    "retroplay.conf.bak. The page \"This run\" changes nothing in",
+    "the file: it is for one run only.",
+    "",
+    "\1Copying to this Amiga",
+    "Choose the drawer once, at \"Copy into\". WHDLoad/,",
+    "HD_Loaders/ and JST/ are made inside it. A file is only",
+    "copied when this Amiga has no copy, or an older one.",
+    "Folders to copy: untick what you don't want of WHDLoad/,",
+    "such as Languages, AGA or CD32. Copies made before stay.",
+    "",
+    "\1Long names",
+    "Some games have file names of more than 31 characters. A",
+    "PFS3 drive has to be told once to allow them, or copying",
+    "them could corrupt it. This window checks that before it",
+    "copies, and offers to do it. For that it needs setfnsize",
+    "in C:. It is on Aminet (www.aminet.net), in",
+    "disk/misc/PFS3_53.lha. Copy ONLY setfnsize from it: the",
+    "other tools may be out of date.",
+    "",
+    "\1Artwork of your own",
+    "Artwork page (advanced): choose a drawer on the Pi's drive",
+    "with a drawer for each game, and an iGame.iff in each.",
+    "First: your pictures are used wherever you have one.",
+    "Last: only for games that no pack has a picture of.",
+    "",
+    "\1The tools",
+    "Install what's",
+    "missing               The Pi installs the tools it needs.",
+    "                      A run does this by itself as well.",
+    "What failed           Archives that would not unpack, and",
+    "                      games without artwork.",
+    "Try those again       Puts them back in the queue. Then",
+    "                      press Start.",
+    "Clear a stale lock    If a run says another is going on",
+    "                      and there is none.",
+    "Save this output      Writes the Output page to a file, to",
+    "                      send when asking for help.",
+    "",
+    "\1The Pi's drive",
+    "The settings and the finished games are on the Pi's drive,",
+    "which has to be mounted on this Amiga. \"Mount Pi\" does it,",
+    "and this window offers to when it opens and at Start.",
+    "On the Set-up page:",
+    "Pi drive       Its name on this Amiga: PI0:",
+    "Pi folder      Your folder on the Pi: /home/pi. If it is",
+    "               another, give the full path, from the /",
+    "Scripts folder whdsync, in the Pi folder; or a full path.",
+    "",
+    "\1Restarting the Pi",
+    "Do not restart or switch off the Pi while this Amiga uses",
+    "it: whatever is waiting for the Pi's disk, Workbench too,",
+    "then waits for ever. Close this window and all drawers on",
+    "the Pi's disk first, and restart the Amiga afterwards.",
+    "",
+    "\1Keys",
+    "Tab, Shift Tab        Next, previous control",
+    "Space or Return       Use it",
+    "Cursor keys           Change a slider; move through pages,",
+    "                      lists and the Output page",
+    "F1 to F10             The pages, from the top",
+    "Underlined letters    Press that button (with the Amiga",
+    "                      key while typing in a field)",
+    "Amiga X               Empty the field",
+    "Help                  Explain the control you are on",
+    "Esc                   Cancel",
+    "",
+    "\1If a run does not start",
+    "\"Unknown command\": what \"Pi command\" on the Set-up page",
+    "says is not in C: on this Amiga. With the A314 software it",
+    "is pi.",
+    "\"The A314 did not answer\": the Pi is still starting, or",
+    "its A314 service is not running.",
+    "On Workbench 1.3 the Run command has to be in C: as well.",
+    NULL };
+
+static int ViewCount(const struct Widget *w)
+{
+    int n;
+    if (w == vwOut) return nLog;
+    for (n = 0; helpText[n]; n++) ;
+    return n;
+}
+
+static const char *ViewLine(const struct Widget *w, int n)
+{
+    return w == vwHelp ? helpText[n] : logLine[n] + 1;
+}
+
+/* The Tools page: a label, what start.sh is asked, and the tooltip */
+struct Tool { const char *label, *option, *help; };
+static const struct Tool tools[] = {
+    { "Check set-up", "--doctor", "Looks over everything on the Pi - tools, settings, disk\nspace, the download server - and says how to fix what\nis wrong. Changes nothing. (--doctor)" },
+    { "Check server", "--check-server", "Can the download server be reached, and if not, why\nnot. Downloads nothing. (--check-server)" },
+    { "Install what's missing", "--install-missing-tools", "Installs every tool the Pi needs and does not have yet.\nIf the Pi wants a password for that, it says what to type.\n(--install-missing-tools)" },
+    { "Status", "--status", "The last run, each collection, the drive and the\nnightly schedule. (--status)" },
+    { "Artwork status", "--artwork-status", "Which artwork packs are there and how old they are.\n(--artwork-status)" },
+    { "Fetch newer artwork", "--artwork-sync", "Asks the server for newer artwork packs now, without\na build. (--artwork-sync)" },
+    { "What failed", "--show-failed", "Archives that would not unpack, and games with no\nartwork. (--show-failed)" },
+    { "Try those again", "--retry-failed", "Puts the archives that were set aside back in the\nqueue. Press Start afterwards. (--retry-failed)" },
+    { "Where the space went", "--why-space", "What is taking up room on the Pi's drive. (--why-space)" },
+    { "Is there a new release?", "--check-update", "Asks GitHub for the newest version number. Downloads\nnothing. (--check-update)" },
+    { "Test notification", "--test-notify", "Sends a test message to the ntfy topic or e-mail\naddress on the System page. (--test-notify)" },
+    { "Clear a stale lock", "--unlock-stale", "For when a run says another one is going on and there\nis none. A lock still in use is left alone.\n(--unlock-stale)" },
+    { NULL, NULL, NULL } };
+
+static struct Widget *Add(int type, long pages, const char *label, const char *help)
+{
+    struct Widget *w = &wid[nwid < MAX_WIDGETS - 1 ? nwid++ : nwid];
+    w->type = (short)type;
+    w->pages = pages;
+    w->label = label ? label : "";
+    w->help = help;
+    w->cols = w->rows = 1;
+    return w;
+}
+
+static struct Widget *AddChoice(long pages, const char *label, const char *const *items, long val, const char *help)
+{
+    struct Widget *w = Add(W_CHOICE, pages, label, help);
+    w->items = items;
+    w->val = val;
+    return w;
+}
+
+static struct Widget *AddStr(long pages, const char *label, char *buf, int size, int flags, const char *help)
+{
+    struct Widget *w = Add(W_STR, pages, label, help);
+    w->buf = buf;
+    w->size = size;
+    w->flags = (short)flags;
+    return w;
+}
+
+static struct Widget *AddNum(long pages, const char *label, long min, long max, long val, const char *fmt, const char *help)
+{
+    struct Widget *w = Add(W_NUM, pages, label, help);
+    w->min = min; w->max = max; w->val = val; w->fmt = fmt;
+    return w;
+}
+
+static struct Widget *AddButton(long pages, int cols, const char *label, int id, const char *help)
+{
+    struct Widget *w = Add(W_BUTTON, pages, label, help);
+    w->cols = (short)cols;
+    w->id = id;
+    return w;
+}
+
+static struct Widget *AddPreview(long pages, char *buf, int size)
+{
+    struct Widget *w = Add(W_PREVIEW, pages, "", "The command this Amiga will give the Pi.");
+    w->buf = buf;
+    w->size = size;
+    w->rows = 2;
+    return w;
+}
+
+static void AddNote(long pages, int rows, const char *text)
+{
+    Add(W_NOTE, pages, text, NULL)->rows = (short)rows;
+}
+
+/* What the text settings are edited in: one buffer each */
+#define MAX_TEXTS 8
+static char textBuf[MAX_TEXTS][RAW_SIZE];
+static int nTexts = 0;
+
+/* The control for a setting, on one page or more */
+static void AddSetting(struct Setting *s, long pb)
+{
+    int i, longest, l;
+    {
+        switch (s->kind) {
+        case K_BOOL:
+            SettingBaseline(s);
+            s->obj = Add(W_CHECK, pb, s->label, s->help);
+            s->obj->val = s->init;
+            break;
+        case K_CHOICE:
+            for (i = 0; s->values[i] && i < MAX_CHOICE; i++) s->cyc[i] = s->labels[i];
+            s->nvalues = i;
+            SettingBaseline(s);
+            if (s->init == s->nvalues) {
+                /* The file has a value this window doesn't offer: keep it. */
+                CopyStr(s->keepLabel, "As it is: ", sizeof s->keepLabel);
+                AppendStr(s->keepLabel, s->raw, sizeof s->keepLabel);
+                s->cyc[i++] = s->keepLabel;
+            }
+            s->cyc[i] = NULL;
+            s->obj = AddChoice(pb, s->label, s->cyc, s->init, s->help);
+            break;
+        case K_NUM:
+            SettingBaseline(s);
+            s->obj = AddNum(pb, s->label, s->min, s->max, s->init, s->fmt, s->help);
+            break;
+        case K_TEXT:
+            if (nTexts >= MAX_TEXTS) break;
+            CopyStr(textBuf[nTexts], s->raw, RAW_SIZE);
+            s->obj = AddStr(pb, s->label, textBuf[nTexts++], RAW_SIZE - 2,
+                            (s->flags & SF_DRAWER) ? WF_DRAWER : 0, s->help);
+            break;
+        case K_LIST:
+            SettingBaseline(s);
+            for (i = longest = 0; s->labels[i]; i++) { l = (int)strlen(s->labels[i]); if (l > longest) longest = l; }
+            for (i = 0; s->values[i] && i < MAX_LIST; i++) {
+                struct Widget *w = Add(W_CHECK, pb, s->labels[i], s->help);
+                w->cols = longest > 7 ? 2 : 3;
+                w->flags = WF_GROUP;
+                w->val = (s->init >> i) & 1;
+                if (i == 0) { w->flags |= WF_LEAD; w->group = s->label; }
+                s->box[i] = w;
+            }
+            s->obj = s->box[0];
+            break;
+        }
+    }
+}
+
+/* All of a page, but for those that are there already */
+static void AddSettings(int pg)
+{
+    struct Setting *s;
+    for (s = settings; s->key; s++) if (s->page == pg && !s->obj) AddSetting(s, PB(pg));
+}
+
+static struct Setting *SettingFor(const char *key)
+{
+    struct Setting *s;
+    for (s = settings; s->key && strcmp(s->key, key); s++) ;
+    return s;
+}
+
+static void ShowConfNote(void)
+{
+    txConf->label = confFound
+        ? "Settings: found retroplay.conf in the whdsync folder."
+        : !NameThere(fConf) ? "Settings: the Pi's drive is not mounted, so the usual values are shown."
+        : "Settings: no retroplay.conf in the whdsync folder yet; the usual values are shown.";
+    Redraw(txConf);
+}
+
+static char destDir[PATH_SIZE], simpleCmd[CMD_SIZE + 16], taskCmd[CMD_SIZE + 16];
+
+static const char mountHelp[] = "Makes the Pi's drive appear on this Amiga, if it is not\nthere yet, and checks that it answers. (Mount)";
+
+static void BuildUI(void)
+{
+    struct Widget *w;
+    int i;
+
+    /* ---- Build ---- */
+    w = rdSimple = Add(W_BIG, PB(P_BUILD), "", "All of them builds every collection in your settings.\nRTG, AGA and ECS build just that one.");
+    w->items = simpleEntries; w->cols = 4; w->rows = 2; w->val = prefSimple;
+    AddNote(PB(P_BUILD), 2, "Start downloads what is new, then builds with your settings. "
+                            "For anything else, tick Advanced.");
+    /* ---- Build and Copy share the lines about copying ---- */
+    AddNote(PB(P_COPY), 2, "After a build, the new games can be copied from the Pi to a drawer on this Amiga. "
+                           "\"Copy now\" does it at any time.");
+    chkCopyAfter = Add(W_CHECK, PB(P_BUILD) | PB(P_COPY), "Copy after a build",
+        "After a build that worked, copy the games to the\ndrawer below.");
+    chkCopyAfter->val = prefCopyAfter;
+    strCopyDest = AddStr(PB(P_BUILD) | PB(P_COPY), "Copy into", prefCopyDest, PATH_SIZE - 1, WF_DRAWER,
+        "Your games drive or drawer on this Amiga. WHDLoad/,\nHD_Loaders/ and JST/ are made inside it.");
+    cyCopyMode = AddChoice(PB(P_BUILD) | PB(P_COPY), "Copy", copyModeEntries, prefCopyMode,
+        "The latest new games: just the folder the last run made.\nQuick. Everything: the whole collection, but only the\nfiles this Amiga has no copy of, or an older one.");
+    cyCopyVariant = AddChoice(PB(P_BUILD) | PB(P_COPY), "This Amiga uses", copyVariantEntries, prefCopyVariant,
+        "Which collection to copy when a run builds them all.");
+    for (i = 0; i < N_DIRS; i++) {
+        w = chkDir[i] = Add(W_CHECK, i < 4 ? PB(P_BUILD) | PB(P_COPY) : PB(P_COPY), dirNames[i], dirHelp[i]);
+        w->cols = 2;
+        w->flags = WF_GROUP;
+        w->val = Skipped(dirNames[i]) ? 0 : 1;
+        if (i == 0) { w->flags |= WF_LEAD; w->group = "Folders to copy"; }
+    }
+    txSimpleCmd = AddPreview(PB(P_BUILD), simpleCmd, sizeof simpleCmd);
+
+    /* ---- Task ---- */
+    rdTask = AddChoice(PB(P_TASK), "What to do", taskEntries, T_SYNC,
+        "What a run does this time. The options below that it\ndoesn't use are greyed out.");
+    cyVariant = AddChoice(PB(P_TASK), "Collection", variantEntries, 0,
+        "Which collection. \"As in settings\" builds every one\nticked on the Collections page.");
+    AddSetting(SettingFor("ARTWORK_OTHER_DIR"), PB(P_TASK) | PB(P_ART));
+    AddSetting(SettingFor("ARTWORK_OTHER_USE"), PB(P_TASK) | PB(P_ART));
+    strOther = SettingFor("ARTWORK_OTHER_DIR")->obj;
+    for (i = 0; i < O_COUNT; i++) {
+        chkOpt[i] = Add(W_CHECK, PB(P_TASK), optLabels[i], optHelp[i]);
+        chkOpt[i]->cols = 2;
+        chkOpt[i]->flags = WF_WIDE;
+    }
+    txTaskCmd = AddPreview(PB(P_TASK), taskCmd, sizeof taskCmd);
+
+    /* ---- This run ---- */
+    AddNote(PB(P_RUN), 2, "These are for the next run only and are not saved. "
+                          "Leave them alone to use your settings.");
+    cyFs = AddChoice(PB(P_RUN), "Filesystem", fsEntries, 0,
+        "The length limit for names, for this run only.\n(--pfs, --ffs)");
+    cyDetox = AddChoice(PB(P_RUN), "Clean names with detox", detoxEntries, 0,
+        "Whether to clean up names with detox before sorting,\nfor this run only. (--detox, --no-detox)");
+    cyArt = AddChoice(PB(P_RUN), "Artwork order: games", orderEntries, 0,
+        "Which picture iGame shows first, for this run only.\n(--art)");
+    cyDemoArt = AddChoice(PB(P_RUN), "Artwork order: demos", orderEntries, 0,
+        "Which picture iGame shows first for demos, for this run\nonly. (--demo-art)");
+    slJobs = AddNum(PB(P_RUN), "Jobs at once (0 = same)", 0, 16, 0, "%ld",
+        "How many things the Pi does at once, for this run only.\n0 = as in settings. (--jobs)");
+    strDest = AddStr(PB(P_RUN), "Build into (Pi folder)", destDir, PATH_SIZE - 1, 0,
+        "Build somewhere else on the Pi, for one collection only.\nLeave empty for the usual folder. (--dest)");
+
+    txRunCmd = AddPreview(PB(P_RUN), taskCmd, 0);           /* the same text, once more */
+
+    /* ---- the settings pages ---- */
+    AddSettings(PG_COLL);
+    cyFsSetting = SettingFor("FILESYSTEM")->obj;
+    AddSettings(PG_ART);
+    AddSettings(PG_DL);
+    pnServer = Add(W_PANEL, PB(P_SERVER), "", "What the download server said when it was last asked.\nPress \"Check server\" below to ask it now.");
+    pnServer->rows = 6;
+    AddSettings(PG_SRV);
+    AddSettings(PG_SYS);
+
+    /* ---- Tools ---- */
+    AddNote(PB(P_TOOLS), 2, "Reports and small jobs. The answer appears on the Output page. "
+                            "None of these builds or copies games.");
+    AddButton(PB(P_TOOLS), 2, "Mount Pi", ID_MOUNT, mountHelp);
+    for (i = 0; tools[i].label; i++) AddButton(PB(P_TOOLS), 2, tools[i].label, ID_TOOL + i, tools[i].help);
+    AddButton(PB(P_TOOLS), 2, "Check name length", ID_NAMES,
+        "Does the drive in \"Copy into\" take long names? If not,\noffers to change that. For PFS3 drives. (setfnsize)");
+    AddButton(PB(P_TOOLS), 2, "Save this output", ID_LOG,
+        "Writes the Output page to " N_OUTPUT "\nin this program's folder - useful when asking for help.");
+
+    /* ---- Set-up ---- */
+    AddNote(PB(P_SETUP), 2, "How this Amiga reaches the Pi. The first two lines are its drive here, "
+                            "and the folder on the Pi.");
+    strDrive = AddStr(PB(P_SETUP), "Pi drive", prefDrive, sizeof prefDrive - 1, 0,
+        "The name of the Pi's drive on this Amiga. With the A314\nsoftware it is PI0: unless you chose another.");
+    strPiHome = AddStr(PB(P_SETUP), "Pi folder", prefPiHome, PATH_SIZE - 1, 0,
+        "The full path of your folder on the Pi, starting with /\nUsually /home/pi - with another user name /home/name");
+    strPiScripts = AddStr(PB(P_SETUP), "Scripts folder", prefPiScripts, PATH_SIZE - 1, 0,
+        "The folder that holds start.sh and the rest. A name such\nas whdsync is inside the Pi folder. Anywhere else: the\nfull path, starting with /");
+    strPiCmd = AddStr(PB(P_SETUP), "Pi command", prefPiCmd, sizeof prefPiCmd - 1, 0,
+        "What you type in a Shell to run a program on the Pi.\nWith the A314 software this is: pi");
+    strBase = AddStr(PB(P_SETUP), "whdsync folder, from here", prefBase, PATH_SIZE - 1, WF_DRAWER,
+        "The whdsync folder as this Amiga sees it, for example\nPI0:whdsync. PROGDIR: means the drawer this program is in.");
+    strBuild = AddStr(PB(P_SETUP), "Build folder, from here", prefBuild, PATH_SIZE - 1, WF_DRAWER,
+        "The build folder as this Amiga sees it. Leave empty for\nbuild/ inside the whdsync folder.");
+    AddNote(PB(P_SETUP), 2, "");
+    txConf = &wid[nwid - 1];
+    ShowConfNote();
+    AddButton(PB(P_SETUP), 3, "Mount Pi", ID_MOUNT, mountHelp);
+    AddButton(PB(P_SETUP), 3, "Check set-up", ID_TOOL, tools[0].help);
+    AddButton(PB(P_SETUP), 3, "Check server", ID_TOOL + 1, tools[1].help);
+
+    /* ---- Output and Help ---- */
+    vwOut = Add(W_VIEW, PB(P_OUT), "", NULL);
+    vwHelp = Add(W_VIEW, PB(P_HELP), "", NULL);
+
+    /* ---- the buttons at the bottom ---- */
+    btStart = AddButton(PB_BAR, 1, "_Start", ID_START, "Starts the run: what the Build page says, or the Task\npage when Advanced is ticked.");
+    btStop = AddButton(PB_BAR, 1, "Sto_p", ID_STOP, "Stops the run on the Pi, or a copy to this Amiga.\nPress it a second time to cut a run off.");
+    btCopy = AddButton(PB_BAR, 1, "_Copy now", ID_COPY, "Copies the games to this Amiga now, without a build.");
+    btStatus = AddButton(PB_BAR, 1, "S_tatus", ID_STATUS, "How the last run went, and where things stand.");
+    btServer = AddButton(PB_BAR, 1, "Check ser_ver", ID_SERVER, "Asks whether the download server can be reached, and\nif not, why not. Downloads nothing. (--check-server)");
+    btSave = AddButton(PB_BAR, 1, "Save sett_ings", ID_SAVE, "Writes your changes to retroplay.conf. The previous\nfile is kept as retroplay.conf.bak.");
+}
+
+static void UpdateButtons(void)
+{
+    BOOL busy = runState != 0 ? TRUE : FALSE;
+    int i;
+    SetOff(btStart, busy);
+    SetOff(btStatus, busy);
+    SetOff(btServer, busy);
+    SetOff(btCopy, busy);
+    SetOff(btStop, !busy);
+    if (!busy) SetBar(BAR_NONE);
+    for (i = 0; i < nwid; i++)
+        if (wid[i].type == W_BUTTON && wid[i].id >= ID_MOUNT) SetOff(&wid[i], busy);
+}
+
+static void ShowCmd(struct Widget *w, BOOL ok, const char *cmd, char *why)
+{
+    static char show[CMD_SIZE + 16];
+    char *nl = strchr(why, '\n');
+    if (!ok && nl) *nl = 0;
+    CopyStr(show, ok ? "Will run: " : "Not ready: ", sizeof show);
+    AppendStr(show, ok ? cmd : why, sizeof show);
+    SetT(w, show);
+}
+
+/* Greys out what the chosen task does not use, and shows the command. */
+static void RefreshTaskPage(void)
+{
+    long tbit = TB(V(rdTask));
+    static char cmd[CMD_SIZE], why[LINE_SIZE];
+    int i;
+    BOOL ok, refresh;
+
+    SetOff(cyVariant, !(tbit & MASK_VARIANT));
+    SetOff(cyFs, !(tbit & MASK_FS));
+    SetOff(cyDetox, !(tbit & MASK_DETOX));
+    SetOff(cyArt, !(tbit & MASK_ART));
+    SetOff(cyDemoArt, !(tbit & MASK_ART));
+    SetOff(slJobs, !(tbit & MASK_JOBS));
+    SetOff(strDest, !(tbit & MASK_DEST));
+    refresh = (tbit & optMask[O_REFRESH]) && V(chkOpt[O_REFRESH]) ? TRUE : FALSE;
+    for (i = 0; i < O_COUNT; i++)
+        SetOff(chkOpt[i], !(tbit & optMask[i]) || (i == O_ONLYMISSING && refresh));  /* the two contradict */
+
+    why[0] = 0;
+    ok = BuildAdvanced(cmd, sizeof cmd, why, sizeof why);
+    ShowCmd(txTaskCmd, ok, cmd, why);
+    Redraw(txRunCmd);
+    why[0] = 0;
+    ok = BuildSimple(cmd, sizeof cmd, why, sizeof why);
+    ShowCmd(txSimpleCmd, ok, cmd, why);
+}
+
+static void OnChange(struct Widget *w)
+{
+    if (w->pages & (PB(P_BUILD) | PB(P_TASK) | PB(P_RUN) | PB(P_SETUP))) RefreshTaskPage();
+    if ((w->pages & (PB(P_COLL) | PB(P_ART) | PB(P_DL) | PB(P_SERVER) | PB(P_SYS))) && runState == 0)
+        SetStatus(AnySettingChanged() ? "Changed. Press \"Save settings\" to keep it." : "Ready");
+    if (w == cyFsSetting && V(w) == 0) NamesReady(0);
+}
+
+static void DoAction(int id)
+{
+    if (id != ID_STOP) CheckBase();
+    if (runState == 0 && (id == ID_START || id == ID_COPY || id == ID_STATUS || id == ID_SERVER || id >= ID_TOOL)
+        && !DriveReady(id)) return;
+    if ((id == ID_START || id == ID_COPY) && runState == 0 && !NamesReady(id)) return;
+    switch (id) {
+    case ID_ADVANCED:
+        advanced = advanced ? FALSE : TRUE;
+        NavList();
+        if (page == P_BUILD) GoPage(P_TASK);
+        else if (!advanced && !(PAGES_SIMPLE & PB(page))) GoPage(P_BUILD);
+        else GoPage(page);
+        break;
+    case ID_START:  if (runState == 0) DoStart(); break;
+    case ID_STOP:
+        if (runState == 1) StopRun();
+        else if (runState == 2) stopAsked = TRUE;
+        break;
+    case ID_COPY:   if (runState == 0) DoCopy(CopySuffixFor(advanced ? FALSE : TRUE)); break;
+    case ID_STATUS: if (runState == 0) DoInfo("--status", RUN_INFO); break;
+    case ID_SERVER: if (runState == 0) DoInfo("--check-server", RUN_SERVER); break;
+    case ID_SAVE:   DoSave(); break;
+    case ID_LOG:    SaveLog(); break;
+    case ID_MOUNT:  StartMount(0); break;
+    case ID_NAMES:  if (runState == 0) CheckNames(); break;
+    default:
+        if (id >= ID_TOOL && runState == 0)
+            DoInfo(tools[id - ID_TOOL].option, id == ID_TOOL + 1 ? RUN_SERVER : RUN_INFO);
+    }
+}
+
+/* ================================================================== */
+/* Opening the window, and the messages that come to it                */
+/* ================================================================== */
+static struct IOStdReq conReq;
+
+static void UseFont(struct TextFont *f)
+{
+    fw = f->tf_XSize;
+    fh = f->tf_YSize;
+    fbase = f->tf_Baseline;
+}
+
+/* The height of the window with rows of r pixels, and with a heading or not */
+static int WindowHeight(int bars, int rows, int r, BOOL head)
+{
+    return bars + 2 + rows * r + (head ? fh + 8 : 0) + 3 + (fh + 6) + 2 + (fh + 5) + 1;
+}
+
+static BOOL OpenWin(void)
+{
+    static struct Screen wb;                     /* a copy, on 1.3 */
+    struct Screen *s = NULL;
+    struct NewWindow nw;
+    struct TextFont *f;
+    struct TextAttr ta;
+    int bars, w, h, r, rows = 12, sizeRoom;
+    BOOL sizing;
+
+    if (v36) {
+        struct DrawInfo *di;
+        s = pubScreen = LockPubScreen(NULL);
+        if (!s) return FALSE;
+        di = GetScreenDrawInfo(s);
+        if (di) {
+            pBack = di->dri_Pens[BACKGROUNDPEN];
+            pText = di->dri_Pens[TEXTPEN];
+            pShine = di->dri_Pens[SHINEPEN];
+            pShadow = di->dri_Pens[SHADOWPEN];
+            pFill = di->dri_Pens[FILLPEN];
+            pFillText = di->dri_Pens[FILLTEXTPEN];
+            pHi = di->dri_Pens[HIGHLIGHTTEXTPEN];
+            if (pHi == pBack) pHi = pText;
+            FreeScreenDrawInfo(s, di);
+        }
+    } else {
+        /* Workbench 1.3: 0 blue, 1 white, 2 black, 3 orange */
+        s = &wb;
+        if (!GetScreenData((APTR)s, sizeof wb, WBENCHSCREEN, NULL)) return FALSE;
+        pBack = 0; pText = pShine = 1; pShadow = 2; pFill = 3; pFillText = 2; pHi = 3;
+    }
+
+    /* The system's own fixed-width font where the window then fits, or else
+       topaz 8, which is in every ROM. */
+    ta.ta_Name = (STRPTR)"topaz.font"; ta.ta_YSize = 8; ta.ta_Style = 0; ta.ta_Flags = FPF_ROMFONT;
+    topaz = OpenFont(&ta);
+    f = GfxBase->DefaultFont;
+    UseFont(f);
+    bars = s->WBorTop + s->Font->ta_YSize + 1 + s->WBorBottom;
+    if ((f->tf_Flags & FPF_PROPORTIONAL) || 75 * fw + 38 > s->Width
+        || WindowHeight(bars, 12, fh + 4, FALSE) > s->Height) {
+        if (!topaz) return FALSE;
+        f = topaz;
+        UseFont(f);
+    }
+
+    /* As roomy as the screen allows */
+    for (r = fh + 8; r > fh + 4 && WindowHeight(bars, 12, r, TRUE) > s->Height; r--) ;
+    headH = WindowHeight(bars, 12, r, TRUE) <= s->Height ? fh + 8 : 0;
+    if (!headH) for (r = fh + 8; r > fh + 3 && WindowHeight(bars, 12, r, FALSE) > s->Height; r--) ;
+    rowH = r;
+    ctlH = r - 2;
+    if (s->Height >= 400) rows = 14;
+    h = WindowHeight(bars, rows, r, headH ? TRUE : FALSE);
+    sizeRoom = 10 - s->WBorBottom;
+    sizing = h + sizeRoom + 20 <= s->Height ? TRUE : FALSE;
+    if (sizing) h += sizeRoom;
+    w = 75 * fw + 38;
+
+    memset(&nw, 0, sizeof nw);
+    nw.Width = w; nw.Height = h;
+    nw.LeftEdge = (s->Width - w) / 2;
+    nw.TopEdge = (s->Height - h) / 2;
+    /* keep the screen's own title bar in view where there is room */
+    if (nw.TopEdge < s->BarHeight + 1)
+        nw.TopEdge = h + s->BarHeight + 1 <= s->Height ? s->BarHeight + 1 : s->Height - h;
+    nw.DetailPen = nw.BlockPen = 0xFF;
+    nw.IDCMPFlags = IDCMP_CLOSEWINDOW | IDCMP_MOUSEBUTTONS | IDCMP_RAWKEY | IDCMP_INTUITICKS
+                  | IDCMP_NEWSIZE | IDCMP_REFRESHWINDOW | IDCMP_INACTIVEWINDOW;
+    nw.Flags = WFLG_CLOSEGADGET | WFLG_DRAGBAR | WFLG_DEPTHGADGET | WFLG_ACTIVATE | WFLG_SMART_REFRESH
+             | (sizing ? WFLG_SIZEGADGET | WFLG_SIZEBBOTTOM : 0);
+    nw.Title = (UBYTE *)"whdsync " APP_RELEASE;
+    nw.MinWidth = w; nw.MinHeight = h;
+    nw.MaxWidth = nw.MaxHeight = (UWORD)~0;
+    nw.Type = WBENCHSCREEN;
+    if (v36) {
+        struct TagItem tags[2];
+        tags[0].ti_Tag = WA_PubScreen; tags[0].ti_Data = (ULONG)pubScreen;
+        tags[1].ti_Tag = TAG_DONE;     tags[1].ti_Data = 0;
+        win = OpenWindowTagList(&nw, tags);
+    } else {
+        win = OpenWindow(&nw);
+    }
+    if (!win) return FALSE;
+    SetFont(win->RPort, f);
+    Layout();
+    return TRUE;
+}
+
+/* A click or key for whatever is in front of the page */
+static void OverlayClick(int mx, int my)
+{
+    int i;
+    if (overlay == OV_DROP) DropDone(DropAt(mx, my));
+    else if (overlay == OV_PICK) PickClick(mx, my);
+    else if (overlay == OV_ASK) {
+        for (i = 0; i < askN; i++)
+            if (mx >= askBX[i] && mx < askBX[i] + askBW[i] && my >= askBY && my < askBY + fh + 6) {
+                DrawAskButton(i, TRUE);
+                askAnswer = i;
+            }
+    }
+}
+
+static void WindowMessages(void)
+{
+    struct IntuiMessage *im;
+    while (win && (im = (struct IntuiMessage *)GetMsg(win->UserPort)) != NULL) {
+        ULONG cls = im->Class;
+        UWORD code = im->Code, qual = im->Qualifier;
+        int mx = im->MouseX, my = im->MouseY;
+        APTR dead = cls == IDCMP_RAWKEY && im->IAddress ? *(APTR *)im->IAddress : NULL;
+        ReplyMsg((struct Message *)im);
+        switch (cls) {
+        case IDCMP_CLOSEWINDOW:
+            wantQuit = TRUE;
+            if (runState == 2) stopAsked = TRUE;
+            break;
+        case IDCMP_MOUSEBUTTONS:
+            HideTip();
+            hoverTicks = -10;                    /* no tooltip right after a click */
+            if (code == SELECTDOWN) {
+                if (overlay != OV_NONE) OverlayClick(mx, my);
+                else Click(mx, my, (qual & (IEQUALIFIER_LSHIFT | IEQUALIFIER_RSHIFT)) ? TRUE : FALSE);
+            } else if (code == SELECTUP) {
+                /* press, slide to a line of the list and let go: also a choice */
+                if (overlay == OV_DROP) { int i = DropAt(mx, my); if (i >= 0 && i != dropFor->val) DropDone(i); }
+                else if (overlay == OV_NONE) Release(mx, my);
+            }
+            break;
+        case IDCMP_INTUITICKS:
+            Tick(mx, my);
+            break;
+        case IDCMP_RAWKEY:
+            if (!(code & 0x80)) {
+                struct InputEvent ie;
+                UBYTE out[8];
+                int n = 0;
+                memset(&ie, 0, sizeof ie);
+                ie.ie_Class = IECLASS_RAWKEY;
+                ie.ie_Code = code;
+                ie.ie_Qualifier = qual & ~(IEQUALIFIER_LCOMMAND | IEQUALIFIER_RCOMMAND);
+                ie.ie_EventAddress = dead;
+                if (ConsoleDevice) n = (int)RawKeyConvert(&ie, (STRPTR)out, sizeof out, NULL);
+                Key(code, n == 1 ? out[0] : 0, qual);
+            }
+            break;
+        case IDCMP_INACTIVEWINDOW:
+            HideTip();
+            hover = NULL;
+            break;
+        case IDCMP_NEWSIZE:
+            HideTip();
+            if (overlay == OV_DROP) overlay = OV_NONE;
+            Layout();
+            if (overlay == OV_NONE) DrawAll();
+            break;
+        case IDCMP_REFRESHWINDOW:
+            BeginRefresh(win);
+            EndRefresh(win, TRUE);
+            if (overlay == OV_NONE) DrawAll();
+            break;
+        }
+    }
+}
+
+/* Everything that can happen goes through here, also while a question or a
+   list is open, and during a copy (wait FALSE: look, and come straight
+   back). */
+static BOOL HandleEvents(BOOL wait)
+{
+    if (wait) {
+        ULONG got = Wait((1UL << win->UserPort->mp_SigBit) | (1UL << timerPort->mp_SigBit)
+                       | ConSignals() | SIGBREAKF_CTRL_C);
+        if (got & SIGBREAKF_CTRL_C) wantQuit = TRUE;
+    }
+    RunPackets();
+    if (timerPending && CheckIO((struct IORequest *)timerReq)) {
+        WaitIO((struct IORequest *)timerReq);
+        timerPending = FALSE;
+        AnswerWaits();
+        if (runState == 1) RunTick();
+        if (runState == 1 || AnyBusy()) StartTimer();
+    }
+    WindowMessages();
+    FlushViews();
+    return TRUE;
+}
+
+/* ================================================================== */
+/* Start and finish                                                    */
+/* ================================================================== */
+/* Ends a run that is still going, before leaving: 10 seconds to finish
+   tidily, a few more once it is cut off, and then the window goes anyway. */
+static void EndRunFirst(void)
+{
+    long started = ElapsedSeconds();
+    if (!stopAt) StopRun();
+    while (runState == 1 && !RunOver()) {
+        StartTimer();
+        HandleEvents(TRUE);
+        if (!cutAt && ElapsedSeconds() >= started + 10) StopRun();
+    }
+    if (RunOver()) FinishRun();
+}
+
+/* With the window closed. A run that was let go of still has our console, and
+   the process that started it runs our code; so this program stays, unseen,
+   until they have gone. Mostly that is at once. */
+static void Linger(void)
+{
+    int i, ticks = 0;
+    cur = NULL;
+    while (AnyBusy()) {
+        StartTimer();
+        Wait(ConSignals() | (1UL << timerPort->mp_SigBit));
+        RunPackets();
+        if (timerPending && CheckIO((struct IORequest *)timerReq)) {
+            WaitIO((struct IORequest *)timerReq);
+            timerPending = FALSE;
+            /* "--stop" gets a quarter of a minute to do its work */
+            if (++ticks == 60) for (i = 0; i < CONS; i++) con[i].key = 3;
+            AnswerWaits();
+        }
+    }
+    RunPackets();
+}
+
+static BOOL ConfirmQuit(void)
+{
+    if (runState == 1) {
+        if (Ask("_Stop it and quit|_Keep going",
+                    "A run is still going on the Pi. Closing this window\n"
+                    "stops it; the next run carries on where it left off.") != 1) return FALSE;
+        copyAfterRun = FALSE;
+        EndRunFirst();
+    }
+    if (AnySettingChanged()) {
+        long r = Ask("_Save and quit|_Quit without saving|_Cancel",
+                         "Some settings have changed but are not saved yet.");
+        if (r == 1) return SaveConf();
+        return r == 2 ? TRUE : FALSE;
+    }
+    return TRUE;
+}
+
+/* 1.3 has no PROGDIR:. Makes the drawer this program was started from the
+   current one; returns the one that was, to put back. */
+static BPTR oldDir = 0, ownDir = 0;
+
+static void GoHome(int argc, char **argv)
+{
+    static char dir[PATH_SIZE];
+    int n;
+    if (v36) return;
+    if (argc == 0) {                             /* from Workbench */
+        struct WBStartup *wb = (struct WBStartup *)argv;
+        if (wb && wb->sm_NumArgs > 0 && wb->sm_ArgList[0].wa_Lock) ownDir = DupLock(wb->sm_ArgList[0].wa_Lock);
+    } else if (argv && argv[0]) {
+        CopyStr(dir, argv[0], sizeof dir);
+        for (n = (int)strlen(dir); n > 0 && dir[n - 1] != '/' && dir[n - 1] != ':'; n--) ;
+        dir[n] = 0;
+        if (n > 1 && dir[n - 1] == '/') dir[n - 1] = 0;
+        if (n) ownDir = Lock((STRPTR)dir, ACCESS_READ);
+    }
+    if (ownDir) oldDir = CurrentDir(ownDir);
+}
+
+/* For when there is no window to say it in. AutoRequest has been there since
+   the first Kickstart. */
+static void Fail(const char *a, const char *b)
+{
+    static struct IntuiText line1, line2, ok;
+    line1.FrontPen = line2.FrontPen = ok.FrontPen = 1;
+    line1.LeftEdge = line2.LeftEdge = 14;
+    line1.TopEdge = 8;
+    line2.TopEdge = 20;
+    line1.IText = (UBYTE *)a;
+    line2.IText = (UBYTE *)b;
+    line1.NextText = &line2;
+    ok.LeftEdge = 6;
+    ok.TopEdge = 3;
+    ok.IText = (UBYTE *)"OK";
+    AutoRequest(NULL, &line1, NULL, &ok, 0, 0, 500, 72);
+}
+
+static int Run(void)
+{
+    char drive[36];
+    BOOL away;
+    LoadPrefs();
+    SetConfPaths();
+    LoadConf();
+    advanced = prefMode ? TRUE : FALSE;
+    page = advanced ? P_TASK : P_BUILD;
+    BuildUI();
+    NavList();
+    if (!SetupTimer() || !OpenWin()) {
+        Fail("whdsync could not open its window. It needs a", "Workbench screen of 640 x 200 or more, and memory.");
+        return 20;
+    }
+    conReq.io_Message.mn_Length = sizeof conReq;
+    if (OpenDevice((STRPTR)"console.device", (ULONG)-1, (struct IORequest *)&conReq, 0) == 0)
+        ConsoleDevice = conReq.io_Device;
+    RefreshTaskPage();
+    UpdateButtons();
+    AddLog("Ready. Choose what to build and press Start.");
+    away = (DriveName(drive, sizeof drive) && !NameThere(drive)) ? TRUE : FALSE;
+    if (!NameThere(fConf)) {
+        page = P_SETUP;
+        AddLog("The Pi's drive is not mounted yet, so the usual settings are shown. Press \"Mount Pi\".");
+    } else if (!confFound) AddLog("There is no retroplay.conf in the whdsync folder yet, so the usual values are shown.");
+    if (!prefsFound) {
+        page = P_SETUP;
+        SetStatus("First time? Check the lines about the Pi, then press \"Mount Pi\".");
+    } else SetStatus(!away ? "Ready" : "The Pi's drive is not mounted yet. Press \"Mount Pi\".");
+    DrawAll();
+    /* The drive is not there yet: Status, which offers to mount it first */
+    if (away) DoAction(ID_STATUS);
+    for (;;) {
+        HandleEvents(TRUE);
+        if (RunOver()) FinishRun();
+        if (wantQuit) {
+            wantQuit = FALSE;
+            if (ConfirmQuit()) break;
+        }
+    }
+    if (!piDeaf) SavePrefs();
     return 0;
+}
+
+int main(int argc, char **argv)
+{
+    int rc = 20;
+    IntuitionBase = (struct IntuitionBase *)OpenLibrary((STRPTR)"intuition.library", 33);
+    GfxBase = (struct GfxBase *)OpenLibrary((STRPTR)"graphics.library", 33);
+    if (IntuitionBase && GfxBase) {
+        v36 = ((struct Library *)IntuitionBase)->lib_Version >= 36
+           && ((struct Library *)DOSBase)->lib_Version >= 36 ? TRUE : FALSE;
+#ifdef TEST_AS_V34
+        v36 = FALSE;                             /* take the 1.3 way everywhere */
+#endif
+        SetPaths();
+        GoHome(argc, argv);
+        rc = Run();
+        HideTip();
+        if (win) CloseWindow(win);
+        win = NULL;
+        if (pubScreen) UnlockPubScreen(NULL, pubScreen);
+        if (topaz) CloseFont(topaz);
+        if (ConsoleDevice) CloseDevice((struct IORequest *)&conReq);
+        Linger();
+        CleanupTimer();
+        FreeCons();
+        FreeChild();
+        FreeLog();
+        if (AslBase) CloseLibrary(AslBase);
+        if (ownDir) { CurrentDir(oldDir); UnLock(ownDir); }
+    }
+    if (GfxBase) CloseLibrary((struct Library *)GfxBase);
+    if (IntuitionBase) CloseLibrary((struct Library *)IntuitionBase);
+    return rc;
 }

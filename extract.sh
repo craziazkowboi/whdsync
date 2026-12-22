@@ -1,5 +1,8 @@
 #!/usr/bin/env bash
-# retroplay-suite: 2026.12.22.2   (every script in the set must carry the same stamp)
+# retroplay-suite: 2026.12.23.1   (every script in the set must carry the same stamp)
+# Started as "sh all.sh"? On a Mac that is bash; on Linux it is a smaller shell
+# that stops with "Syntax error". Either way, carry on in bash. (Plain sh only up to here.)
+case "${BASH_VERSION:-}:${SHELLOPTS:-}" in :*|*posix*) [ -n "${RP_IN_BASH:-}" ] || { RP_IN_BASH=1; export RP_IN_BASH; exec bash "$0" ${1+"$@"}; } ;; esac; unset RP_IN_BASH
 # Remember where the user ran this from, before any cd: retroplay.conf is
 # looked for there first (see lib.sh).
 RP_INVOKED_FROM="${RP_INVOKED_FROM:-$PWD}"; export RP_INVOKED_FROM
@@ -253,44 +256,7 @@ elif [ ! -w "$DEST" ]; then
     exit 4
 fi
 
-# Prompts to auto-install a missing tool via the platform's package manager.
-# Returns 0 if the tool is available afterwards (already present, or the
-# install succeeded), 1 otherwise. Declines automatically (no prompt hang)
-# if stdin isn't a terminal.
-offer_install_pkg() {
-    local tool_name="$1" apt_pkg="$2" brew_pkg="$3" reply
-    if [ ! -t 0 ]; then
-        echo "  (no terminal attached to answer a prompt - skipping auto-install of $tool_name)"
-        return 1
-    fi
-    # The opt-in guard applies on EVERY platform. It used to sit inside the
-    # Darwin branch only, so a Linux build stopped in the middle to ask for a
-    # sudo password - exactly the surprise the setup-first dependency policy
-    # exists to prevent.
-    rp_may_install_tools || { rp_tool_missing_hint "$tool_name"; return 1; }
-    if [[ "$OS_TYPE" == "darwin" ]]; then
-        printf '%s is missing. Install it now via Homebrew (brew install %s)? [y/N] ' "$tool_name" "$brew_pkg"
-    else
-        printf '%s is missing. Install it now via apt (sudo apt install %s)? [y/N] ' "$tool_name" "$apt_pkg"
-    fi
-    read -r reply
-    case "$reply" in
-        [Yy]*)
-            if [[ "$OS_TYPE" == "darwin" ]]; then
-                local _had=0; pkg_already_installed brew "$brew_pkg" && _had=1
-                brew install "$brew_pkg" && [ "$_had" -eq 0 ] && record_installed_dep "brew" "$brew_pkg"
-            else
-                local _had=0; pkg_already_installed apt "$apt_pkg" && _had=1
-                sudo apt-get update && sudo apt-get install -y "$apt_pkg" && [ "$_had" -eq 0 ] && record_installed_dep "apt" "$apt_pkg"
-            fi
-            ;;
-        *)
-            return 1
-            ;;
-    esac
-    command -v "$tool_name" >/dev/null 2>&1
-}
-
+[ "$CALLED_FROM_ALL" -eq 1 ] || rp_auto_install lha 7z unar
 missing=()
 for tool in lha unlzx 7z unar; do
     if ! command -v "$tool" >/dev/null 2>&1; then
@@ -298,7 +264,7 @@ for tool in lha unlzx 7z unar; do
         # which unar can usually open too. all.sh says "will be skipped" and
         # carries on; stopping here instead ended the whole build.
         if [ "$tool" = unlzx ]; then
-            [ "$CALLED_FROM_ALL" -eq 1 ] || echo "Note: unlzx is not installed - .lzx archives will be tried with unar instead (./setup.sh can build unlzx)."
+            [ "$CALLED_FROM_ALL" -eq 1 ] || echo "Note: unlzx is not installed - .lzx archives will be tried with unar instead (./setup.sh --tools can build unlzx)."
             continue
         fi
         missing+=("$tool")
@@ -307,39 +273,8 @@ done
 
 if [ ${#missing[@]} -ne 0 ]; then
     echo -e "${RED}Missing tools:${NC} ${missing[*]}"
-    still_missing=()
-    for tool in "${missing[@]}"; do
-        case "$tool" in
-            lha)
-                if offer_install_pkg "lha" "lhasa" "lha"; then
-                    echo "  lha is now available."
-                else
-                    still_missing+=("lha")
-                fi
-                ;;
-            7z)
-                if offer_install_pkg "7z" "p7zip-full" "p7zip"; then
-                    echo "  7z is now available."
-                else
-                    still_missing+=("7z")
-                fi
-                ;;
-            unar)
-                if offer_install_pkg "unar" "unar" "unar"; then
-                    echo "  unar is now available."
-                else
-                    still_missing+=("unar")
-                fi
-                ;;
-            unlzx)
-                # No standard apt/brew package exists for unlzx - it has to be
-                # built from source, so it isn't offered through the same
-                # apt/brew flow as the others.
-                still_missing+=("unlzx")
-                ;;
-        esac
-    done
-
+    still_missing=("${missing[@]}")
+    rp_missing_hint
     if [ ${#still_missing[@]} -ne 0 ]; then
         echo
         echo -e "${RED}Still missing:${NC} ${still_missing[*]}"

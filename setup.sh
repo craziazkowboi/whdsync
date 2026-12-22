@@ -1,5 +1,8 @@
 #!/usr/bin/env bash
-# retroplay-suite: 2026.12.22.2   (every script in the set must carry the same stamp)
+# retroplay-suite: 2026.12.23.1   (every script in the set must carry the same stamp)
+# Started as "sh all.sh"? On a Mac that is bash; on Linux it is a smaller shell
+# that stops with "Syntax error". Either way, carry on in bash. (Plain sh only up to here.)
+case "${BASH_VERSION:-}:${SHELLOPTS:-}" in :*|*posix*) [ -n "${RP_IN_BASH:-}" ] || { RP_IN_BASH=1; export RP_IN_BASH; exec bash "$0" ${1+"$@"}; } ;; esac; unset RP_IN_BASH
 # Remember where the user ran this from, before any cd: retroplay.conf is
 # looked for there first (see lib.sh).
 RP_INVOKED_FROM="${RP_INVOKED_FROM:-$PWD}"; export RP_INVOKED_FROM
@@ -14,6 +17,8 @@ RP_INVOKED_FROM="${RP_INVOKED_FROM:-$PWD}"; export RP_INVOKED_FROM
 #   ./setup.sh              interactive: asks a few questions
 #   ./setup.sh --yes        no questions: sensible defaults
 #   ./setup.sh --dry-run    show what would be done, change nothing
+#   ./setup.sh --tools      only install what is missing (tools, unlzx, locales):
+#                           no questions, no settings, no artwork, no nightly run
 #   --cron / --no-cron      install (or skip) the nightly 2am run without asking
 
 set -u -o pipefail
@@ -28,16 +33,17 @@ rp_load_config
 RP_ALLOW_TOOL_INSTALL=1; export RP_ALLOW_TOOL_INSTALL   # setup is where installing belongs
 rp_banner "setup.sh"
 
-ASSUME_YES=0; DRY=0; CRON_CHOICE=ask
+ASSUME_YES=0; DRY=0; CRON_CHOICE=ask; TOOLS_ONLY=0
 for a in "$@"; do
     case "$a" in
         --yes|-y)  ASSUME_YES=1 ;;
         --dry-run) DRY=1 ;;
+        --tools)   TOOLS_ONLY=1; ASSUME_YES=1 ;;
         --cron)    CRON_CHOICE=yes ;;
         --no-cron) CRON_CHOICE=no ;;
         --quiet|--verbose|--no-color|--no-colour|--color=*|--colour=*)
             rp_common_opt "$a" >/dev/null ;;
-        -h|--help) sed -n '6,17p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        -h|--help) sed -n '9,22p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
         *) echo "Unknown option: $a (try --help)" >&2; exit 4 ;;
     esac
 done
@@ -52,7 +58,7 @@ step() { printf '\n%s== %s%s\n' "$RP_C_HEAD" "$*" "$RP_C_OFF"; }
 ok()   { printf '  %s✓%s %s\n' "$RP_C_OK" "$RP_C_OFF" "$*"; }
 note() { printf '  %s!%s %s\n' "$RP_C_WARN" "$RP_C_OFF" "$*"; }
 bad()  { PROBLEMS=$((PROBLEMS + 1)); printf '  %s✗%s %s\n' "$RP_C_ERR" "$RP_C_OFF" "$*"; }
-run()  { echo "  + $*"; [ "$DRY" -eq 1 ] || "$@"; }
+run()  { local c="$*"; case "$c" in "rp_sudo "*) c="sudo ${c#rp_sudo }" ;; esac; echo "  + $c"; [ "$DRY" -eq 1 ] || "$@"; }
 # ask <question> <default> -> answer (the default when --yes or unattended)
 ask() {
     local reply
@@ -68,7 +74,7 @@ yes_to() { case "$(ask "$1 (y/n)" "$2")" in [Yy]*) return 0 ;; *) return 1 ;; es
 # nightly job it added, its own state) is undone first. Tools already
 # installed are left alone - removing those is uninstall_deps.sh's job.
 SETUP_STATE="$RP_BASE_DIR/.retroplay_setup_state"
-if [ -f "$SETUP_STATE" ] && [ "$DRY" -eq 0 ]; then
+if [ -f "$SETUP_STATE" ] && [ "$DRY" -eq 0 ] && [ "$TOOLS_ONLY" -eq 0 ]; then
     # the file lists what was done, one per line, ending with "complete"
     if ! grep -qx 'complete' "$SETUP_STATE" 2>/dev/null; then
         echo "A previous setup didn't finish. Clearing what it wrote and starting again."
@@ -77,10 +83,11 @@ if [ -f "$SETUP_STATE" ] && [ "$DRY" -eq 0 ]; then
         rm -f "$SETUP_STATE"
     fi
 fi
-[ "$DRY" -eq 1 ] || { mkdir -p "$(dirname "$SETUP_STATE")" 2>/dev/null; : > "$SETUP_STATE"; }
-setup_note() { [ "$DRY" -eq 1 ] || printf '%s\n' "$1" >> "$SETUP_STATE"; }
+[ "$DRY" -eq 1 ] || [ "$TOOLS_ONLY" -eq 1 ] || { mkdir -p "$(dirname "$SETUP_STATE")" 2>/dev/null; : > "$SETUP_STATE"; }
+setup_note() { [ "$DRY" -eq 1 ] || [ "$TOOLS_ONLY" -eq 1 ] || printf '%s\n' "$1" >> "$SETUP_STATE"; }
 
-echo "Amiga Retroplay setup - $SCRIPT_DIR"
+if [ "$TOOLS_ONLY" -eq 1 ]; then echo "Installing what is missing - $SCRIPT_DIR"
+else echo "Amiga Retroplay setup - $SCRIPT_DIR"; fi
 [ "$DRY" -eq 1 ] && echo "(dry run: nothing will be changed)"
 
 # ---------------------------------------------------------------- 1. packages
@@ -96,6 +103,11 @@ elif command -v apt-get >/dev/null 2>&1; then PM=apt; ok "apt"
 else
     note "no apt-get or brew found - tools must be installed by hand (see README); continuing with the other steps"
 fi
+
+# Nobody there to type a password, and one is needed: say so now instead of
+# failing at each step (or waiting for an answer that can't come).
+NO_ROOT=0; HELD_BACK=0         # HELD_BACK: something was left out for that reason
+if [ "$DRY" -eq 0 ] && [ "$OS" != "darwin" ] && ! rp_can_sudo; then NO_ROOT=1; fi
 
 # ------------------------------------------------------------------- 2. tools
 step "2. Tools"
@@ -122,6 +134,11 @@ while IFS='|' read -r cmd apt brew; do
     note "$cmd is missing - will install '$pkg'"
     want_pkgs="$want_pkgs $pkg"
 done <<< "$TOOLS"
+# Pillow turns pictures into Amiga ones, for the optional artwork search only
+if [ "$RP_ARTWORK_FETCH" = "yes" ] && [ "$PM" = "apt" ] && ! python3 -c 'import PIL' >/dev/null 2>&1; then
+    note "python3 Pillow is missing (ARTWORK_FETCH=yes) - will install 'python3-pil'"
+    want_pkgs="$want_pkgs python3-pil"
+fi
 if [ "$PM" = "brew" ]; then
     bash4=""
     for b in /opt/homebrew/bin/bash /usr/local/bin/bash; do
@@ -156,8 +173,23 @@ install_pkgs() {   # installs the missing packages; records only ones that weren
             printf '  ...waiting (%ds)\r' "$waited"
         done
         [ "$waited" -gt 0 ] && echo "  the lock is free now, carrying on            "
-        run sudo apt-get -o DPkg::Lock::Timeout=300 update -qq \
-            && run sudo apt-get -o DPkg::Lock::Timeout=300 install -y $want_pkgs || return 1
+        # One source that can't be reached is no reason not to try the rest.
+        run rp_sudo apt-get -o DPkg::Lock::Timeout=300 update -qq || note "the package lists could not be refreshed - trying with the ones there are"
+        if ! run rp_sudo env DEBIAN_FRONTEND=noninteractive apt-get -q -o DPkg::Lock::Timeout=300 install -y $want_pkgs; then
+            # One package that doesn't exist here stops all of them, so they
+            # are tried one at a time. (Newer systems call p7zip-full 7zip.)
+            local left="" got=""
+            note "that did not work - trying them one at a time"
+            for p in $want_pkgs; do
+                if run rp_sudo env DEBIAN_FRONTEND=noninteractive apt-get -q -o DPkg::Lock::Timeout=300 install -y "$p"; then got="$got $p"
+                elif [ "$p" = "p7zip-full" ] && run rp_sudo env DEBIAN_FRONTEND=noninteractive apt-get -q -o DPkg::Lock::Timeout=300 install -y 7zip; then got="$got 7zip"
+                else left="$left $p"; fi
+            done
+            want_pkgs="$got"
+            for p in $got; do case " $pre " in *" $p "*) ;; *) record_installed_dep "$PM" "$p" ;; esac; done
+            [ -z "$left" ] || { want_pkgs="$left"; return 1; }
+            return 0
+        fi
     elif [ "$PM" = "brew" ]; then
         run brew install $want_pkgs || return 1
     else
@@ -170,8 +202,10 @@ install_pkgs() {   # installs the missing packages; records only ones that weren
 }
 if [ -n "$want_pkgs" ]; then
     if [ -z "$PM" ]; then bad "please install:$want_pkgs"
+    elif [ "$NO_ROOT" -eq 1 ]; then bad "can't install$want_pkgs from here"; HELD_BACK=1
     elif install_pkgs; then ok "installed:$want_pkgs"
     else bad "installing$want_pkgs failed - see the messages above"; fi
+    hash -r
 fi
 
 # ------------------------------------------------------------------ 3. unlzx
@@ -234,7 +268,7 @@ install_unlzx() {
     for c in cc gcc clang; do command -v "$c" >/dev/null 2>&1 && { cc="$c"; break; }; done
     if [ -z "$cc" ]; then
         if [ "$PM" = "apt" ]; then
-            pkg_already_installed apt gcc || { run sudo apt-get install -y gcc || return 1; [ "$DRY" -eq 1 ] || record_installed_dep apt gcc; }
+            pkg_already_installed apt gcc || { run rp_sudo env DEBIAN_FRONTEND=noninteractive apt-get -q -o DPkg::Lock::Timeout=300 install -y gcc || return 1; [ "$DRY" -eq 1 ] || record_installed_dep apt gcc; }
             cc=gcc
         else
             bad "a C compiler is needed to build unlzx. On macOS run:  xcode-select --install   then ./setup.sh again"
@@ -273,12 +307,14 @@ install_unlzx() {
     else dest_dir="/usr/local/bin"; fi
     if [ -e "$dest_dir/unlzx" ]; then rm -rf "$tmp"; note "$dest_dir/unlzx already exists - left alone"; return 0; fi
     if [ -w "$dest_dir" ]; then mkdir -p "$dest_dir" && cp "$tmp/unlzx" "$dest_dir/unlzx"
-    else sudo mkdir -p "$dest_dir" && sudo cp "$tmp/unlzx" "$dest_dir/unlzx"; fi || { rm -rf "$tmp"; bad "installing unlzx to $dest_dir failed"; return 1; }
+    else rp_sudo mkdir -p "$dest_dir" && rp_sudo cp "$tmp/unlzx" "$dest_dir/unlzx"; fi || { rm -rf "$tmp"; bad "installing unlzx to $dest_dir failed"; return 1; }
     rm -rf "$tmp"
     record_installed_dep source-build "$dest_dir/unlzx"
     ok "unlzx built and installed to $dest_dir"
 }
-if command -v unlzx >/dev/null 2>&1; then ok "unlzx"; else install_unlzx; fi
+if command -v unlzx >/dev/null 2>&1; then ok "unlzx"
+elif [ "$NO_ROOT" -eq 1 ]; then HELD_BACK=1; note "unlzx is missing and can't be installed from here - .lzx archives will be tried with unar"
+else install_unlzx; fi
 
 # ---------------------------------------------------------------- 4. locales
 if [ "$OS" != "darwin" ]; then
@@ -289,16 +325,36 @@ if [ "$OS" != "darwin" ]; then
     printf '%s\n' "$have" | grep -qx 'c.utf8'         || need="$need|C.UTF-8 UTF-8"
     printf '%s\n' "$have" | grep -qx 'en_us.iso88591' || need="$need|en_US ISO-8859-1"
     if [ -z "$need" ]; then ok "C.UTF-8 and en_US.ISO-8859-1"
+    elif [ "$NO_ROOT" -eq 1 ]; then HELD_BACK=1; note "missing locales (${need#|}) - they can't be added from here; a few old archives may extract with odd names"
     elif [ ! -f "$LG" ]; then bad "missing locales (${need#|}) and no $LG here - generate them with your system's locale tool"
     else
         IFS='|' read -r -a entries <<< "${need#|}"
         for e in "${entries[@]}"; do
-            if grep -qx "# *$e" "$LG"; then run sudo sed -i.bak "s/^# *$e\$/$e/" "$LG" && run sudo rm -f "$LG.bak"
-            elif ! grep -qx "$e" "$LG"; then echo "  + add '$e' to $LG"; [ "$DRY" -eq 1 ] || printf '%s\n' "$e" | sudo tee -a "$LG" >/dev/null; fi
+            if grep -qx "# *$e" "$LG"; then run rp_sudo sed -i.bak "s/^# *$e\$/$e/" "$LG" && run rp_sudo rm -f "$LG.bak"
+            elif ! grep -qx "$e" "$LG"; then echo "  + add '$e' to $LG"; [ "$DRY" -eq 1 ] || printf '%s\n' "$e" | rp_sudo tee -a "$LG" >/dev/null; fi
         done
-        if run sudo "${RP_LOCALE_GEN_CMD:-locale-gen}" >/dev/null; then ok "generated:${need//|/, }"
+        if run rp_sudo "${RP_LOCALE_GEN_CMD:-locale-gen}" >/dev/null; then ok "generated: $(printf '%s' "${need#|}" | sed 's/|/, /g')"
         else bad "locale-gen failed - see the messages above"; fi
     fi
+fi
+
+if [ "$RP_USE_DETOX" = "yes" ] && [ "$OS" != "darwin" ] && [ "$PM" = "apt" ] && ! command -v detox >/dev/null 2>&1; then
+    if [ "$DRY" -eq 1 ]; then echo "  + build and install detox 3.0.1 (USE_DETOX=yes)"
+    elif [ "$NO_ROOT" -eq 1 ]; then HELD_BACK=1; bad "detox is missing (USE_DETOX=yes) and can't be installed from here"
+    else
+        note "building detox 3.0.1 (USE_DETOX=yes) - a few minutes on a Pi"
+        if rp_build_detox > "${TMPDIR:-/tmp}/whdsync_detox.$$" 2>&1; then ok "detox"
+        else bad "detox could not be built:"; tail -5 "${TMPDIR:-/tmp}/whdsync_detox.$$" | sed 's/^/      /'; fi
+        rm -f -- "${TMPDIR:-/tmp}/whdsync_detox.$$"
+    fi
+fi
+
+[ "$HELD_BACK" -eq 0 ] || { echo; rp_install_advice; }
+if [ "$TOOLS_ONLY" -eq 1 ]; then
+    echo
+    if [ "$PROBLEMS" -eq 0 ] && [ "$HELD_BACK" -eq 0 ]; then echo "Everything the scripts need is installed."; exit 0; fi
+    echo "Some of it could not be installed - see above."
+    exit 4
 fi
 
 # ----------------------------------------------------------------- 5. config

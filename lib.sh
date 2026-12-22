@@ -28,6 +28,14 @@ else
     RP_BASE_DIR="$SCRIPT_DIR"
 fi
 
+# The scripts start each other as ./update.sh and so on. Copying them through
+# an Amiga drive, a FAT stick or a network share drops the "executable" mark,
+# and every one of those would then fail with "Permission denied".
+for _c in "$SCRIPT_DIR"/*.sh; do
+    if [ -f "$_c" ] && [ ! -x "$_c" ]; then chmod +x "$SCRIPT_DIR"/*.sh 2>/dev/null; break; fi
+done
+unset _c
+
 RP_STATE_DIR="$RP_BASE_DIR/.retroplay"
 # retroplay.conf is looked for in this order:
 #   1. the folder you ran the script from
@@ -72,6 +80,8 @@ rp_load_config() {
     RP_NOTIFY_EMAIL=""
     RP_NOTIFY_ON_SUCCESS="no"
     RP_STRUCTURED_ART_SETS="AGA ECS RTG"
+    RP_ARTWORK_OTHER_DIR=""       # a folder of your own artwork...
+    RP_ARTWORK_OTHER_USE="fallback"   # ...tried first (primary), last (fallback) or not (no)
     RP_MAX_EXTRACT_ATTEMPTS="3"
     RP_DOWNLOAD_RETRIES="3"
     RP_DOWNLOAD_TIMEOUT="60"      # seconds a download may stall before that attempt is given up
@@ -103,6 +113,7 @@ rp_load_config() {
     RP_LOG_RETENTION_DAYS="1"     # delete logs older than this; 0 = keep forever
     RP_STATE_BACKUP="no"          # keep rolling copies of .retroplay? (yes/no)
     RP_UPDATE_CHECK="yes"         # say when a newer release exists (never downloads)
+    RP_AUTO_INSTALL="auto"        # install missing tools before a run: auto (Linux: yes, Mac: no) | yes | no
     RP_REPO_URL="https://github.com/craziazkowboi/whdsync"
     RP_UPDATE_CHECK_URL="https://api.github.com/repos/craziazkowboi/whdsync/releases/latest"
     RP_UPDATE_CHECK_INTERVAL_HOURS="24"
@@ -171,12 +182,13 @@ rp_load_config() {
             MAX_EXTRACT_ATTEMPTS|DOWNLOAD_RETRIES|GAPFILL_DAYS|VERIFY_DOWNLOADS|\
             DOWNLOAD_TIMEOUT|ARTWORK_TIMEOUT|DOWNLOAD_HOSTS|DOWNLOAD_PATH|DOWNLOAD_PAUSE|\
             ARTWORK_SYNC|ARTWORK_SOURCE_URL|ARTWORK_ARCHIVE_DIR|ARTWORK_STATE_ROOT|ARTWORK_PACKS|\
+            ARTWORK_OTHER_DIR|ARTWORK_OTHER_USE|\
             ARTWORK_OPTIONAL_PACKS|ARTWORK_KEEP_BACKUPS|ARTWORK_LOCAL_CHANGE_POLICY|\
             ARTWORK_VERIFY_DOWNLOADS|ARTWORK_FAILURE_POLICY|ARTWORK_CHECK_INTERVAL_HOURS|\
             ARTWORK_FETCH|ARTWORK_FETCH_COMMAND|ARTWORK_FETCH_LIMIT|\
             ARTWORK_DIR|BUILD_DIR|DOWNLOAD_DIR|LOG_DIR|LOG_RETENTION_DAYS|STATE_BACKUP_MAX_MB|STATE_BACKUP|PROGRESS_STYLE|NICE|\
             JOBS|EXTRACT_JOBS|MERGE_JOBS|SORT_JOBS|AMIGA_NAMES|RUN_LOG|MIRROR_DIRS|\
-            UPDATE_CHECK|UPDATE_CHECK_URL|UPDATE_CHECK_INTERVAL_HOURS|REPO_URL)
+            AUTO_INSTALL|UPDATE_CHECK|UPDATE_CHECK_URL|UPDATE_CHECK_INTERVAL_HOURS|REPO_URL)
                 printf -v "RP_$key" '%s' "$val" ;;
             ART_ORDER_[A-Z0-9_]*|EXCLUDE_TAGS_[A-Z0-9_]*)
                 printf -v "RP_$key" '%s' "$val" ;;
@@ -186,6 +198,27 @@ rp_load_config() {
         esac
     done < "$RP_CONF_FILE"
     rp_finish_config
+}
+
+# RP_OTHER_ART: the folder of your own artwork as a full path, or nothing when
+# there is none or it is not to be used. Also after --other-artwork.
+rp_finish_other_artwork() {
+    # Artwork of your own; the command line (exported by the first script) wins
+    [ -z "${RP_OTHER_DIR_OVERRIDE+x}" ] || RP_ARTWORK_OTHER_DIR="$RP_OTHER_DIR_OVERRIDE"
+    [ -z "${RP_OTHER_USE_OVERRIDE:-}" ] || RP_ARTWORK_OTHER_USE="$RP_OTHER_USE_OVERRIDE"
+    case "$(printf '%s' "$RP_ARTWORK_OTHER_USE" | tr '[:upper:]' '[:lower:]')" in
+        primary|first) RP_ARTWORK_OTHER_USE=primary ;;
+        fallback|last|'') RP_ARTWORK_OTHER_USE=fallback ;;
+        no|off|none) RP_ARTWORK_OTHER_USE=no ;;
+        *) RP_CONFIG_WARNINGS="${RP_CONFIG_WARNINGS}ARTWORK_OTHER_USE must be primary, fallback or no - using fallback
+"; RP_ARTWORK_OTHER_USE=fallback ;;
+    esac
+    case "$RP_ARTWORK_OTHER_DIR" in
+        "") RP_OTHER_ART="" ;;
+        /*) RP_OTHER_ART="${RP_ARTWORK_OTHER_DIR%/}" ;;
+        *)  RP_OTHER_ART="${RP_ARTWORK_OTHER_DIR#./}"; RP_OTHER_ART="$RP_BASE_DIR/${RP_OTHER_ART%/}" ;;
+    esac
+    [ "$RP_ARTWORK_OTHER_USE" != no ] || RP_OTHER_ART=""
 }
 
 rp_finish_config() {
@@ -223,6 +256,12 @@ rp_finish_config() {
 "
         RP_DOWNLOAD_TIMEOUT=60
     fi
+    case "$RP_AUTO_INSTALL" in
+        auto|yes|no) ;;
+        *) RP_CONFIG_WARNINGS="${RP_CONFIG_WARNINGS}AUTO_INSTALL must be auto, yes or no - using auto
+"
+           RP_AUTO_INSTALL=auto ;;
+    esac
     # DOWNLOAD_HOSTS / DOWNLOAD_PATH: a typo is reported, and never leaves the
     # run with nowhere to download from.
     if [ -n "$(rp_download_hosts bad)" ]; then
@@ -309,6 +348,7 @@ rp_finish_config() {
     case "$RP_DOWNLOAD_DIR" in /*) RP_DOWNLOAD_ROOT="$RP_DOWNLOAD_DIR" ;; *) RP_DOWNLOAD_ROOT="$RP_BASE_DIR/${RP_DOWNLOAD_DIR:-downloads}" ;; esac
     case "$RP_LOG_DIR"      in /*) RP_LOG_ROOT="$RP_LOG_DIR" ;;          *) RP_LOG_ROOT="$RP_BASE_DIR/${RP_LOG_DIR:-logs}" ;; esac
     case "$RP_BUILD_DIR"    in /*) RP_BUILD_ROOT="$RP_BUILD_DIR" ;;      *) RP_BUILD_ROOT="$RP_OUTPUT_ROOT/${RP_BUILD_DIR:-build}" ;; esac
+    rp_finish_other_artwork
     RP_ARTWORK_ROOT="${RP_ARTWORK_ROOT%/}"; RP_DOWNLOAD_ROOT="${RP_DOWNLOAD_ROOT%/}"
     RP_LOG_ROOT="${RP_LOG_ROOT%/}"; RP_BUILD_ROOT="${RP_BUILD_ROOT%/}"
     # Run reports live with the logs: one folder to look in, one to clean.
@@ -474,7 +514,7 @@ rp_mark_building() { rp_state_init; printf '%s\n' "$2" | rp_atomic_write "$RP_ST
 rp_mark_complete() {
     rp_state_init
     printf '%s\n' "$2" | rp_atomic_write "$RP_STATE_DIR/complete/$1"
-    rm -f "$RP_STATE_DIR/building/$1"
+    rm -f "$RP_STATE_DIR/building/$1" "$RP_STATE_DIR/wrong_artwork/$1"
 }
 
 # --------------------------------------------------------------- manifest ---
@@ -596,6 +636,47 @@ rp_adopt_legacy() {   # args: key dest
     [ -e "$RP_STATE_DIR/complete/$1" ] && return 0
     [ -e "$RP_STATE_DIR/building/$1" ] && return 0
     printf '%s\n' "$2" | rp_atomic_write "$RP_STATE_DIR/complete/$1"
+}
+
+# rp_adopt_plain <key> <dest>
+# Up to 0.9.2 a build started without naming a collection went into build/retro
+# with the ECS artwork, whatever VARIANTS said. When the settings have one
+# collection only, that folder is it: give it the right name, with its record,
+# its queue and its folder of new games. Also finds one renamed by hand since.
+# Prints what it did (or, with "plan" as third argument, would do); returns 1
+# when there is nothing to put right. The caller refreshes the artwork.
+rp_adopt_plain() {
+    local key="$1" dest="$2" plan="${3:-}" old="$RP_BUILD_ROOT/retro" d q was
+    local new="$RP_BUILD_ROOT/new_${1#retro_}"
+    [ "$key" != retro ] && [ "$dest" = "$RP_BUILD_ROOT/$key" ] || return 1
+    [ -f "$RP_STATE_DIR/complete/retro" ] && [ ! -e "$RP_STATE_DIR/building/retro" ] || return 1
+    [ "$(cat "$RP_STATE_DIR/complete/retro" 2>/dev/null)" = "$old" ] || return 1
+    [ ! -e "$RP_STATE_DIR/building/$key" ] || return 1
+    if [ -d "$old" ] && [ ! -L "$old" ] && [ ! -e "$dest" ]; then
+        if [ "$plan" = plan ]; then echo "build/retro would be renamed to build/$key, which is what it should have been called"; return 0; fi
+        mv -- "$old" "$dest" || return 1
+        was="build/retro is now build/$key, which is what it should have been called"
+    elif [ ! -e "$old" ] && [ -d "$dest" ]; then
+        was="build/$key is the old build/retro, renamed since"
+        if [ "$plan" = plan ]; then echo "$was"; return 0; fi
+    else
+        return 1
+    fi
+    for d in "$RP_BUILD_ROOT"/new_retro/*; do
+        [ -d "$d" ] || continue
+        mkdir -p "$new" && [ ! -e "$new/${d##*/}" ] && mv -- "$d" "$new/"
+    done
+    rmdir "$RP_BUILD_ROOT/new_retro" 2>/dev/null
+    q="$(rp_queue_file retro)"
+    if [ -s "$q" ]; then
+        { cat "$(rp_queue_file "$key")" 2>/dev/null; cat "$q"; } | awk '!seen[$0]++' | rp_atomic_write "$(rp_queue_file "$key")"
+    fi
+    rp_mark_complete "$key" "$dest"
+    # Kept until every game has been given its artwork, also when this run is cut off
+    mkdir -p "$RP_STATE_DIR/wrong_artwork"; : > "$RP_STATE_DIR/wrong_artwork/$key"
+    rm -f -- "$q" "$RP_STATE_DIR/complete/retro" "$RP_STATE_DIR/gapfill/retro" "$RP_STATE_DIR/last_success/retro"
+    echo "$was"
+    return 0
 }
 
 rp_adopt_configured_variants() {
@@ -978,8 +1059,8 @@ rp_layout_problems() {
 # can do real damage - e.g. an older extract.sh recreating
 # Users/<you>/Downloads/Amiga/... inside retro_* - so the set is checked as
 # a whole. Prints each script whose stamp doesn't match this lib.sh.
-RP_SUITE_VERSION="2026.12.22.2"
-RP_RELEASE="0.6"                  # the release these scripts belong to
+RP_SUITE_VERSION="2026.12.23.1"
+RP_RELEASE="0.9.4"                # the release these scripts belong to
 RP_SUITE_FILES="all.sh start.sh extract.sh merge.sh sort.sh update.sh quick.sh aga.sh ecs.sh rtg.sh doctor.sh install_cron.sh uninstall_deps.sh setup.sh artwork_sync.sh artwork_fetch.sh"
 
 rp_suite_mismatches() {
@@ -1537,6 +1618,25 @@ rp_restore_state_if_lost() {
 
 # Is the artwork gap-fill worth running for this output folder? Only if an
 # artwork pack changed since the last one, or it's been GAPFILL_DAYS days.
+# rp_other_artwork_sig - "<use>|<folder>|<what is in it>", or nothing when no
+# folder of your own is in use. Names and sizes only: quick, also on a Pi.
+rp_other_artwork_sig() {
+    [ -n "$RP_OTHER_ART" ] && [ -d "$RP_OTHER_ART" ] || return 0
+    printf '%s|%s|%s\n' "$RP_ARTWORK_OTHER_USE" "$RP_OTHER_ART" "$(
+        find "$RP_OTHER_ART" -type f ! -name '*:a314' -exec ls -ln {} + 2>/dev/null \
+            | awk '{ s=$5; for (i=9; i<=NF; i++) s=s " " $i; print s }' | LC_ALL=C sort | cksum | tr ' ' '-')"
+}
+# rp_other_artwork_change <key> - what a collection needs after a change to it:
+#   "refresh"  it was used first and no longer is, so every game is done again
+#   "fill"     anything else that is new; nothing when all is as it was
+rp_other_artwork_change() {
+    local old; old="$(cat "$RP_STATE_DIR/other_artwork/$1" 2>/dev/null)"
+    [ "$old" != "${RP_OTHER_SIG:-}" ] || return 0
+    case "$old" in
+        primary\|*) [ "${old%|*}" = "${RP_OTHER_SIG%|*}" ] && echo fill || echo refresh ;;
+        *) echo fill ;;
+    esac
+}
 rp_gapfill_due() {   # <key>
     local stamp="$RP_STATE_DIR/gapfill/$1" d
     [ -f "$stamp" ] || return 0
@@ -1547,7 +1647,18 @@ rp_gapfill_due() {   # <key>
     done
     return 1
 }
-rp_gapfill_done() { mkdir -p "$RP_STATE_DIR/gapfill" 2>/dev/null; touch "$RP_STATE_DIR/gapfill/$1"; }
+rp_gapfill_done() {   # <key>
+    # What the artwork folder of your own held, and how it was used, so that a
+    # later run sees a change. (Only all.sh works this out.)
+    if [ -n "${RP_OTHER_SIG+x}" ]; then
+        if [ -n "$RP_OTHER_SIG" ]; then
+            mkdir -p "$RP_STATE_DIR/other_artwork" 2>/dev/null
+            printf '%s\n' "$RP_OTHER_SIG" > "$RP_STATE_DIR/other_artwork/$1"
+        else rm -f "$RP_STATE_DIR/other_artwork/$1"; fi
+    fi
+    mkdir -p "$RP_STATE_DIR/gapfill" 2>/dev/null; touch "$RP_STATE_DIR/gapfill/$1"
+    [ "${REFRESH_ART:-0}" -ne 1 ] || rm -f "$RP_STATE_DIR/wrong_artwork/$1"
+}
 
 # Plain-English meaning of an exit code, for summaries and notifications.
 rp_exit_meaning() {
@@ -2197,7 +2308,7 @@ rp_support_bundle() {
         # the suite does not recognise at all - is shown as <hidden>. Hiding
         # by name ("contains TOKEN or KEY") would miss a secret with an
         # innocent-looking name.
-        awk -v safe=" VARIANTS OUTPUT_ROOT ART_ORDER DEMO_ART_ORDER FILESYSTEM USE_DETOX MIN_FREE_MB SPACE_FACTOR KEEP_NEW_BATCHES OLD_ARCHIVE_DAYS LOG_MAX_MB LOG_KEEP NOTIFY_ON_SUCCESS STRUCTURED_ART_SETS MAX_EXTRACT_ATTEMPTS DOWNLOAD_RETRIES GAPFILL_DAYS VERIFY_DOWNLOADS ARTWORK_SYNC ARTWORK_SOURCE_URL ARTWORK_ARCHIVE_DIR ARTWORK_STATE_ROOT ARTWORK_PACKS ARTWORK_OPTIONAL_PACKS ARTWORK_KEEP_BACKUPS ARTWORK_LOCAL_CHANGE_POLICY ARTWORK_VERIFY_DOWNLOADS ARTWORK_FAILURE_POLICY ARTWORK_CHECK_INTERVAL_HOURS ARTWORK_FETCH ARTWORK_FETCH_LIMIT ARTWORK_DIR BUILD_DIR DOWNLOAD_DIR LOG_DIR LOG_RETENTION_DAYS STATE_BACKUP_MAX_MB STATE_BACKUP PROGRESS_STYLE NICE AMIGA_NAMES RUN_LOG MIRROR_DIRS DOWNLOAD_HOSTS DOWNLOAD_PATH DOWNLOAD_PAUSE DOWNLOAD_TIMEOUT ARTWORK_TIMEOUT DOWNLOAD_RETRIES JOBS EXTRACT_JOBS MERGE_JOBS SORT_JOBS UPDATE_CHECK UPDATE_CHECK_URL UPDATE_CHECK_INTERVAL_HOURS REPO_URL " '
+        awk -v safe=" AUTO_INSTALL ARTWORK_OTHER_USE VARIANTS OUTPUT_ROOT ART_ORDER DEMO_ART_ORDER FILESYSTEM USE_DETOX MIN_FREE_MB SPACE_FACTOR KEEP_NEW_BATCHES OLD_ARCHIVE_DAYS LOG_MAX_MB LOG_KEEP NOTIFY_ON_SUCCESS STRUCTURED_ART_SETS MAX_EXTRACT_ATTEMPTS DOWNLOAD_RETRIES GAPFILL_DAYS VERIFY_DOWNLOADS ARTWORK_SYNC ARTWORK_SOURCE_URL ARTWORK_ARCHIVE_DIR ARTWORK_STATE_ROOT ARTWORK_PACKS ARTWORK_OPTIONAL_PACKS ARTWORK_KEEP_BACKUPS ARTWORK_LOCAL_CHANGE_POLICY ARTWORK_VERIFY_DOWNLOADS ARTWORK_FAILURE_POLICY ARTWORK_CHECK_INTERVAL_HOURS ARTWORK_FETCH ARTWORK_FETCH_LIMIT ARTWORK_DIR BUILD_DIR DOWNLOAD_DIR LOG_DIR LOG_RETENTION_DAYS STATE_BACKUP_MAX_MB STATE_BACKUP PROGRESS_STYLE NICE AMIGA_NAMES RUN_LOG MIRROR_DIRS DOWNLOAD_HOSTS DOWNLOAD_PATH DOWNLOAD_PAUSE DOWNLOAD_TIMEOUT ARTWORK_TIMEOUT DOWNLOAD_RETRIES JOBS EXTRACT_JOBS MERGE_JOBS SORT_JOBS UPDATE_CHECK UPDATE_CHECK_URL UPDATE_CHECK_INTERVAL_HOURS REPO_URL " '
             /^[ \t]*#/ || !/=/ { print; next }
             {
                 key = $0; sub(/^[ \t]*/, "", key); sub(/[ \t]*=.*/, "", key)
@@ -2903,6 +3014,10 @@ rp_pfs_reminder() {
     echo
     echo " for example:  setfnsize DH1: 107"
     echo
+    echo " No setfnsize on the Amiga? It is in this archive on Aminet:"
+    echo "     https://aminet.net/disk/misc/PFS3_53.lha"
+    echo " Copy only setfnsize to C: - its other tools may be out of date."
+    echo
     echo " Copying long filenames onto a PFS partition that still has the"
     echo " 31-character default CAN CORRUPT THAT PARTITION."
     echo " (Set FILESYSTEM=\"ffs\" in retroplay.conf if you use FFS instead.)"
@@ -3237,9 +3352,9 @@ rp_check_for_update() {   # rp_check_for_update [force]
     echo " Nothing has been downloaded - have a look and decide yourself:"
     echo "   $RP_REPO_URL/releases"
     echo
-    echo " To update, from the folder holding the scripts:"
+    echo " To update, from the folder that holds whdsync/ (your settings are kept):"
     echo "   curl -fL -o whdsync.zip $RP_REPO_URL/releases/latest/download/whdsync.zip"
-    echo "   unzip -o whdsync.zip && ./setup.sh"
+    echo "   unzip -o whdsync.zip && cd whdsync && ./setup.sh"
     echo " (Check the release notes first. Turn this check off with"
     echo "  UPDATE_CHECK=\"no\" in retroplay.conf.)"
     printf '%s\n' "$RP_C_OFF"
@@ -3268,20 +3383,148 @@ rp_require_bash4() {
     return 1
 }
 
-# May a script install packages while a run is in progress? No, unless the
-# user explicitly asked (start.sh --install-missing-tools, or setup.sh).
-# A build or a cron run must never stop at a sudo prompt.
+# ------------------------------------------------- installing what is missing ---
+# One installer for the whole suite: setup.sh --tools (packages, unlzx, the
+# locales, and detox or Pillow where a setting asks for them). Every script,
+# and the window on the Amiga, comes through rp_auto_install below.
+#
+# The rule it keeps: a run that nobody is watching never waits at a password
+# prompt. It installs where it may do so without a password (root, or a sudo
+# that asks for none, as on many a Raspberry Pi), and otherwise says exactly
+# what to type, once.
+
+rp_on_mac() { case "${RP_SETUP_OS:-$(uname -s)}" in [Dd]arwin) return 0 ;; esac; return 1; }
+
+# Is somebody there to answer? Not in cron, and not in a run started from the
+# window on the Amiga: that has a terminal, but no keyboard.
+rp_someone_there() { [ -t 0 ] && [ -z "${RP_A314:-}" ]; }
+
+# Can packages be installed here? (With somebody there, sudo may ask.)
+rp_can_sudo() {
+    [ "$(id -u)" = "0" ] && return 0
+    command -v sudo >/dev/null 2>&1 || return 1
+    rp_someone_there && return 0
+    sudo -n true >/dev/null 2>&1
+}
+rp_sudo() {
+    if [ "$(id -u)" = "0" ] && ! command -v sudo >/dev/null 2>&1; then "$@"
+    elif rp_someone_there; then sudo "$@"
+    else sudo -n "$@"; fi
+}
+
+# What is missing beyond the tools a run cannot do without: it would go
+# ahead, but do less. One word each.
+rp_extras_missing() {
+    local t out="" have
+    for t in curl unzip python3 unlzx; do command -v "$t" >/dev/null 2>&1 || out="$out $t"; done
+    rp_flock_bin >/dev/null 2>&1 || out="$out flock"
+    if [ "${RP_ARTWORK_FETCH:-no}" = "yes" ] && command -v python3 >/dev/null 2>&1; then
+        python3 -c 'import PIL' >/dev/null 2>&1 || out="$out pillow"
+    fi
+    if ! rp_on_mac && [ -f "${RP_LOCALE_GEN_FILE:-/etc/locale.gen}" ]; then
+        have="$(locale -a 2>/dev/null | tr '[:upper:]' '[:lower:]' | tr -d '-')"
+        printf '%s\n' "$have" | grep -qx 'c.utf8' && printf '%s\n' "$have" | grep -qx 'en_us.iso88591' || out="$out locales"
+        [ "${RP_USE_DETOX:-no}" = "yes" ] && ! command -v detox >/dev/null 2>&1 && out="$out detox"
+    fi
+    printf '%s' "${out# }"
+}
+
+# How to do it by hand, when it can't be done from here
+rp_install_advice() {
+    {
+        echo "   This machine asks for a password before it installs anything, and nobody is"
+        echo "   there to type it. Do this once, at the machine or over SSH:"
+        echo "       cd \"$SCRIPT_DIR\" && ./setup.sh --tools"
+        [ -z "${RP_A314:-}" ] || echo "   or in a Shell on the Amiga:  pi bash $SCRIPT_DIR/setup.sh --tools"
+    } >&2
+}
+
+# rp_auto_install <tool>... : called before a run needs those tools. When one
+# is missing it is installed, with everything else setup.sh would install.
+# When only extras are missing, that is tried once a day, not on every run.
+# Never fails a run: the caller checks for its tools afterwards, as before.
+rp_auto_install() {
+    local t missing="" extra="" mode="${RP_AUTO_INSTALL:-auto}" stamp="$RP_BASE_DIR/.retroplay_install_tried"
+    [ -z "${RP_NO_AUTO_INSTALL:-}" ] || return 0             # (the tests)
+    rp_may_install_tools && mode=yes                         # asked for: --install-missing-tools
+    case "$mode" in
+        no) return 0 ;;
+        auto) rp_on_mac && return 0; command -v apt-get >/dev/null 2>&1 || return 0 ;;
+    esac
+    [ -f "$SCRIPT_DIR/setup.sh" ] || return 0
+    for t in "$@"; do command -v "$t" >/dev/null 2>&1 || missing="$missing $t"; done
+    if [ -z "$missing" ]; then
+        extra="$(rp_extras_missing)"
+        [ -n "$extra" ] || return 0
+        if ! rp_may_install_tools && [ -n "$(find "$stamp" -mmin -1440 2>/dev/null)" ] \
+           && [ "$(cat "$stamp" 2>/dev/null)" = "$extra" ]; then return 0; fi
+        printf '%s\n' "$extra" 2>/dev/null > "$stamp"
+    fi
+    rp_info "Not installed yet:$missing${extra:+ $extra}"
+    if ! rp_on_mac && ! rp_can_sudo; then
+        if [ -n "$missing" ]; then rp_warn "it can't be installed from here."
+        else rp_warn "it can't be installed from here. The run goes ahead without; this is said once a day."; fi
+        rp_install_advice
+        return 1
+    fi
+    rp_info "Installing it now, before the run. (AUTO_INSTALL=\"no\" in retroplay.conf turns this off.)"
+    "$BASH" "$SCRIPT_DIR/setup.sh" --tools 9>&- || rp_warn "not everything could be installed - see the messages above"
+    hash -r
+    # What still won't install is not tried again until tomorrow.
+    extra="$(rp_extras_missing)"
+    if [ -n "$extra" ]; then printf '%s\n' "$extra" 2>/dev/null > "$stamp"; else rm -f -- "$stamp"; fi
+    return 0
+}
+
+# Set by start.sh --install-missing-tools and by setup.sh itself: install,
+# whatever AUTO_INSTALL says.
 rp_may_install_tools() { [ "${RP_ALLOW_TOOL_INSTALL:-0}" = "1" ]; }
-rp_tool_missing_hint() {   # <tool>
-    echo "$1 is missing. Install everything that's needed with:  ./setup.sh" >&2
-    echo "   (or just this one now:  ./start.sh --install-missing-tools)" >&2
+
+# detox 3 is only wanted with USE_DETOX=yes, and Debian's own is too old, so
+# it is built from its release. Asking first is the caller's job.
+rp_build_detox() {
+    local build_dir dep st pre=0 deps=()
+    build_dir="$(mktemp -d "${TMPDIR:-/tmp}/detox_build.XXXXXX")" || return 1
+    # If a detox is already where "make install" puts it, it is upgraded in
+    # place, but it was not installed by these scripts, so it must not be
+    # listed for the uninstaller. The same goes for build tools already there.
+    [ -e /usr/local/bin/detox ] && pre=1
+    for dep in git autoconf automake bison flex gcc make pkg-config; do
+        pkg_already_installed apt "$dep" || deps+=("$dep")
+    done
+    (
+        set -e
+        if [ ${#deps[@]} -gt 0 ]; then
+            rp_sudo apt-get update -qq
+            rp_sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y "${deps[@]}"
+        fi
+        cd "$build_dir"
+        wget -q https://github.com/dharple/detox/releases/download/v3.0.1/detox-3.0.1.tar.gz
+        tar xzf detox-3.0.1.tar.gz
+        cd detox-3.0.1
+        ./configure
+        make
+        rp_sudo make install
+    )
+    st=$?
+    rm -rf -- "$build_dir"
+    if [ "$st" -eq 0 ]; then
+        for dep in ${deps[@]+"${deps[@]}"}; do record_installed_dep "apt" "$dep"; done
+        # A plain file path: there is no package for uninstall_deps.sh to remove.
+        [ "$pre" -eq 0 ] && [ -x /usr/local/bin/detox ] && record_installed_dep "source-build" "/usr/local/bin/detox"
+    fi
+    hash -r
+    [ "$st" -eq 0 ] && command -v detox >/dev/null 2>&1
+}
+
+rp_missing_hint() {
+    echo "Install everything that's needed with:  ./setup.sh --tools"
+    [ -z "${RP_A314:-}" ] || echo "or, from the Amiga: \"Install what's missing\" on the window's Tools page."
 }
 
 # rp_require_tools <tool>... : every archive tool a build needs must be on
-# PATH before the run starts. Installing them is setup.sh's job, so this only
-# reports - a build, and especially a cron job, never stops at a package
-# prompt. The engine checks this itself now that the stage scripts are run
-# directly rather than through start.sh.
+# PATH before the run starts. rp_auto_install has had its chance by then, so
+# this only reports.
 rp_require_tools() {
     local t missing=""
     for t in "$@"; do command -v "$t" >/dev/null 2>&1 || missing="$missing $t"; done
@@ -3294,8 +3537,7 @@ rp_require_tools() {
             echo "If the tool works in your terminal, run ./install_cron.sh again from that"
             echo "terminal (or any script once, interactively) so its folder is remembered."
         fi
-        echo "Run ./setup.sh to install everything that's needed,"
-        echo "or ./start.sh --install-missing-tools to install just these now."
+        rp_missing_hint
     } >&2
     return 1
 }

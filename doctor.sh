@@ -1,5 +1,8 @@
 #!/usr/bin/env bash
-# retroplay-suite: 2026.12.22.2   (every script in the set must carry the same stamp)
+# retroplay-suite: 2026.12.23.1   (every script in the set must carry the same stamp)
+# Started as "sh all.sh"? On a Mac that is bash; on Linux it is a smaller shell
+# that stops with "Syntax error". Either way, carry on in bash. (Plain sh only up to here.)
+case "${BASH_VERSION:-}:${SHELLOPTS:-}" in :*|*posix*) [ -n "${RP_IN_BASH:-}" ] || { RP_IN_BASH=1; export RP_IN_BASH; exec bash "$0" ${1+"$@"}; } ;; esac; unset RP_IN_BASH
 # Remember where the user ran this from, before any cd: retroplay.conf is
 # looked for there first (see lib.sh).
 RP_INVOKED_FROM="${RP_INVOKED_FROM:-$PWD}"; export RP_INVOKED_FROM
@@ -22,6 +25,8 @@ for _a in "$@"; do
         -h|--help)
             echo "Usage: doctor.sh [--color=MODE] [--quiet|--verbose] [--offline]"
             echo "Checks the setup and explains how to fix any problems. Changes nothing."
+            echo "It also asks the download server whether downloads will work, as"
+            echo "./start.sh --check-server does."
             echo "  --color=MODE   auto (default), always or never. NO_COLOR is honoured."
             echo "  --offline      Don't contact the download server."
             echo "Exit status: 0 = no problems, 1 = problems found."
@@ -80,6 +85,18 @@ else
     good "all scripts are from the same version ($RP_SUITE_VERSION)"
 fi
 
+# Damaged in copying? Windows line endings and files cut short both show up
+# as baffling "syntax error" messages from whichever script is hit first.
+_hurt=""
+for _f in "$SCRIPT_DIR"/*.sh; do
+    if [ "$(tr -cd '\r' < "$_f" | wc -c | tr -d ' ')" -gt 0 ]; then _hurt="$_hurt ${_f##*/}(line-endings)"
+    elif ! "${bash4:-$BASH}" -n "$_f" 2>/dev/null; then _hurt="$_hurt ${_f##*/}(damaged)"; fi
+done
+if [ -n "$_hurt" ]; then
+    prob "scripts damaged in copying:$_hurt" "Fix: copy the release .zip itself to this machine and unzip it here (line endings alone: sed -i.bak 's/\r\$//' *.sh)"
+else good "every script is intact"; fi
+unset _hurt _f
+
 head_ "Required tools"
 if _wg="$(rp_find_wget)"; then good "wget ($("$_wg" --version 2>/dev/null | head -1))"
 else prob "$(rp_wget_problem)"; fi
@@ -95,7 +112,14 @@ for t in lha 7z unar; do
     fi
 done
 if command -v unlzx >/dev/null 2>&1; then good "unlzx"
-else warn "unlzx is missing - .lzx archives will be tried with unar instead" "./setup.sh builds it, or from source: https://aminet.net/package/util/arc/unlzx"; fi
+else warn "unlzx is missing - .lzx archives will be tried with unar instead" "./setup.sh --tools builds it, or from source: https://aminet.net/package/util/arc/unlzx"; fi
+
+# Will a run install what is missing by itself?
+if rp_on_mac; then :
+elif [ "$RP_AUTO_INSTALL" = "no" ]; then good "missing tools are not installed by themselves (AUTO_INSTALL=no) - ./setup.sh --tools does it"
+elif ! command -v apt-get >/dev/null 2>&1; then good "no apt-get here - missing tools have to be installed by hand"
+elif [ "$(id -u)" = "0" ] || sudo -n true >/dev/null 2>&1; then good "missing tools are installed by themselves before a run (./setup.sh --tools does it now)"
+else good "missing tools: sudo asks for a password here, so a nightly run or one from the Amiga can't install them - ./setup.sh --tools does"; fi
 
 head_ "Optional tools"
 flock_bin=""
@@ -183,9 +207,33 @@ if [ "$OS_TYPE" != "darwin" ]; then
     unset _u _l
 fi
 
+head_ "The A314 window on the Amiga"
+# Only for people with an A314: a314_run.py is what the window starts.
+_ar=""
+for _c in "$SCRIPT_DIR/a314_run.py" "$RP_BASE_DIR/a314_run.py"; do [ -f "$_c" ] && { _ar="$_c"; break; }; done
+if [ -z "$_ar" ]; then
+    warn "a314_run.py is missing - the window on the Amiga can't start anything (without an A314, ignore this)" \
+         "Fix: copy a314_run.py from the release into $SCRIPT_DIR"
+elif ! command -v python3 >/dev/null 2>&1; then
+    warn "python3 is missing - the window on the Amiga can't start anything (without an A314, ignore this)" \
+         "$(install_hint python3 python3)"
+else
+    good "ready: a314_run.py and python3"
+    _af="${_ar%/*}"
+    case "$_af" in
+        "$HOME"/*) printf '        On the window'"'"'s Set-up page:  Pi folder %s   Scripts folder %s\n' "$HOME" "${_af#"$HOME"/}" ;;
+        *)         printf '        On the window'"'"'s Set-up page:  Scripts folder %s\n' "$_af" ;;
+    esac
+    # the folder the Pi's drive (PI0:) shows on the Amiga
+    _ad="$(sed -n 's/.*"path"[^"]*"\([^"]*\)".*/\1/p' "${RP_A314FS_CONF:-/etc/opt/a314/a314fs.conf}" 2>/dev/null | head -1)"
+    [ -n "$_ad" ] && printf '        The Pi drive on the Amiga (PI0:) shows this folder:  %s\n' "$_ad"
+fi
+unset _ar _c
+
 head_ "Download server"
 if [ "$DOCTOR_OFFLINE" -eq 1 ]; then good "not asked (--offline)"
 elif _sc="$(rp_server_check)"; then good "$(printf '%s\n' "$_sc" | tail -1)"
+    good "downloads will work (ask again at any time: ./start.sh --check-server)"
 else
     warn "no answer that would let a download work:"
     printf '%s\n' "$_sc" | sed 's/^/      /'
@@ -236,6 +284,17 @@ for d in "$RP_ARTWORK_ROOT"/[iI][gG][aA][mM][eE]_*; do
     esac
 done
 [ -z "$found_sets" ] && prob "no iGame_* artwork folders in $RP_ARTWORK_ROOT" "Get them with: ./start.sh --artwork-sync   (see 'Artwork directory layout' in README.md)"
+# Artwork of your own (ARTWORK_OTHER_DIR)
+if [ -n "$RP_OTHER_ART" ]; then
+    _use="tried last"; [ "$RP_ARTWORK_OTHER_USE" = primary ] && _use="tried first"
+    if [ ! -d "$RP_OTHER_ART" ]; then
+        warn "your own artwork folder was not found: $RP_OTHER_ART" "Check ARTWORK_OTHER_DIR in retroplay.conf"
+    else
+        cnt="$(find "$RP_OTHER_ART" -type f -iname 'igame.iff' 2>/dev/null | grep -c . || true)"
+        if [ "$cnt" -gt 0 ]; then good "your own artwork, $_use: $cnt game(s) in $RP_OTHER_ART"
+        else warn "your own artwork folder has no iGame.iff in it: $RP_OTHER_ART" "Each game needs a folder with the game's name and an iGame.iff in it"; fi
+    fi
+fi
 # Which variants have no artwork, asked of lib.sh rather than guessed from the
 # variant's name. The laced flavours live INSIDE their pack (iGame_AGA/laced),
 # so building the folder name out of the variant name looked for an
@@ -408,6 +467,7 @@ fi
 head_ "On the Amiga"
 echo "  Reminder: PFS partitions must allow long filenames, or long archive names can"
 echo "  corrupt the partition. On the Amiga:  setfnsize <drive:> 107"
+echo "  (setfnsize is in https://aminet.net/disk/misc/PFS3_53.lha - copy only that to C:)"
 
 echo
 if [ "$PROBLEMS" -eq 0 ]; then
