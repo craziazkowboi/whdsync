@@ -12,7 +12,8 @@ downloads/            →  extract  →  artwork  →  sort  →  build/retro_ag
                                                           build/retro_ecs_laced/
 ```
 
-- **Runs on** a Raspberry Pi (including a Pi Zero 2 W) or a Mac. Linux and macOS, nothing else needed.
+- **On an Amiga with an A314**, you run it from the Workbench, in a window of its own. The Pi does the work; [you don't need to know Linux](#you-dont-need-to-know-linux).
+- **On a Mac or a Linux computer** (a Raspberry Pi, a Pi Zero 2 W included), you run it from a terminal, and copy the finished collection to your Amiga.
 - **Safe by design.** It never deletes a collection until its replacement is ready, never overwrites artwork you changed yourself, and stops rather than guessing.
 - **Looks after itself.** A tool that is missing is installed before a run needs it, and a run nobody is watching never stops to wait for an answer.
 - **Tested.** 999 automated tests plus 256 option checks, run offline on every change. GitHub Actions runs them on Ubuntu and on macOS (bash 3.2), with ShellCheck.
@@ -23,7 +24,11 @@ downloads/            →  extract  →  artwork  →  sort  →  build/retro_ag
 
 - [What you need](#what-you-need)
 - [Install it](#install-it)
-- [Your first run](#your-first-run)
+  - [1. Get the files](#1-get-the-files)
+  - [2. Choose where it lives](#2-choose-where-it-lives)
+- [Running it from the Amiga (A314)](#running-it-from-the-amiga-a314)
+- [Mac OSX / Linux Setup](#mac-osx--linux-setup) — optional with an A314
+  - [Your first run](#your-first-run)
 - [Everyday use](#everyday-use)
 - [Where everything lives](#where-everything-lives)
 - [The download server](#the-download-server)
@@ -31,7 +36,6 @@ downloads/            →  extract  →  artwork  →  sort  →  build/retro_ag
 - [Amiga-safe names](#amiga-safe-names)
 - [Staying up to date](#staying-up-to-date)
 - [The nightly run](#the-nightly-run)
-- [Running it from the Amiga (A314)](#running-it-from-the-amiga-a314)
 - [Settings](#settings)
 - [When something goes wrong](#when-something-goes-wrong)
 - [Uninstalling](#uninstalling)
@@ -45,47 +49,187 @@ downloads/            →  extract  →  artwork  →  sort  →  build/retro_ag
 
 | | |
 |---|---|
-| **A computer** | Raspberry Pi OS / Debian / Ubuntu, or macOS |
+| **A computer to do the work** | The Raspberry Pi of an A314 (Raspberry Pi OS), a Linux computer (Debian, Ubuntu, Raspberry Pi OS), or a Mac |
+| **On the Amiga** | With an A314: the A314 software, and Workbench 1.3 or later ([details](#what-you-need-on-the-amiga)). Without one: nothing, you copy the finished games across |
 | **Disk space** | Each variant is a complete collection, and a build keeps a working copy beside the old one, so allow for one more collection than you build, plus the archives. `./setup.sh` measures your drive and tells you what fits — start with one variant if you're unsure |
 | **Time** | The first run downloads a lot. Leave it overnight |
 | **Tools** | `wget`, `lha`, `7z`, `unar`, `unlzx` — **all of these are installed for you**, by the setup script and, on a Raspberry Pi, by any run that finds one missing. `python3` for the names clean-up and the A314 window (already on Raspberry Pi OS; on a Mac it comes with the Xcode command line tools) |
 
-On a Raspberry Pi, putting the collection on a **USB SSD** rather than the SD card makes an enormous difference to speed, and saves the card a lot of wear. Setup asks where you want it.
+On a Raspberry Pi, putting the collection on a **USB SSD** rather than the SD card makes an enormous difference to speed, and saves the card a lot of wear. `./setup.sh` asks where you want it.
 
 ---
 
 ## Install it
 
+Which parts apply to you?
+
+| You have | Do this |
+|---|---|
+| **An Amiga with an [A314](https://github.com/niklasekstrom/a314)** | Steps 1 and 2, then [Running it from the Amiga](#running-it-from-the-amiga-a314). **That is all, and you do it from the Amiga.** You can skip the Mac OSX / Linux part |
+| **A Mac, or a Linux computer** (a Raspberry Pi without an A314 too) | Steps 1 and 2, then [Mac OSX / Linux Setup](#mac-osx--linux-setup). You can skip the Amiga part |
+
 ### 1. Get the files
 
-Download **`whdsync.zip`** — everything in one archive — save it wherever you want the tool to live, and unpack it:
+**With an A314, from the Amiga.** Open a Shell on the Amiga and type these three lines. They download whdsync to the Pi's drive and unpack it there:
+
+```
+cd PI0:
+pi wget -nv -O whdsync.zip https://raw.githubusercontent.com/craziazkowboi/whdsync/main/whdsync.zip
+pi python3 -m zipfile -e whdsync.zip .
+```
+
+(`PI0:` is the Pi's drive on the Amiga; if yours has another name, use that. If the Amiga says it doesn't know `PI0:`, type `mount PI0: from DEVS:a314fs-mountlist` first. The dot at the end of the last line belongs there.) You now have a drawer `PI0:whdsync`, with everything in it, the Amiga program too. The same three lines fetch a newer version later; your settings and your games stay as they are. If you keep the Amiga program somewhere else (step 2), copy the new one there as well.
+
+If you'd rather not use a Shell: download [`whdsync.zip`](https://github.com/craziazkowboi/whdsync/raw/main/whdsync.zip) on any computer, unpack it, and copy the whole `whdsync` folder to the Pi's drive.
+
+**On a Mac or a Linux computer**, in a terminal:
+
+```bash
+git clone https://github.com/craziazkowboi/whdsync.git
+cd whdsync
+```
+
+Or download [`whdsync.zip`](https://github.com/craziazkowboi/whdsync/raw/main/whdsync.zip), save it where you want the tool to live, and unpack it:
 
 ```bash
 unzip whdsync.zip          # creates a whdsync/ folder
 cd whdsync
 ```
 
-The scripts in the archive are marked as executable already. Unpacking or copying them from the Amiga side, or by way of a USB stick or a network drive, can lose that mark. If the Pi says **"Permission denied"**, go to the folder you unpacked the scripts to (for example `whdsync/scripts`) and set it again:
-
-```bash
-cd /home/pi/whdsync/scripts     # the folder with start.sh in it
-sudo chmod +x *
-```
-
-Prefer Git?
-
-```bash
-git clone https://github.com/<your-account>/whdsync.git
-cd whdsync
-```
-
 ### 2. Choose where it lives
 
-Put the folder anywhere you have space — for example `/home/pi/whdsync` or `~/Amiga/whdsync`. Everything the tool creates (downloads, artwork, finished collections, logs) goes **inside that folder**, unless you point the collection at another drive during setup.
+whdsync has two parts, and they live on two different computers:
 
-macOS note: avoid iCloud-synced folders such as Desktop and Documents. Something like `~/Amiga/whdsync` is ideal.
+| Part | Where it is installed | What it does there |
+|---|---|---|
+| **The scripts**: the `whdsync` folder with all the `.sh` and `.py` files | On the **A314's Raspberry Pi, the Linux computer or the Mac**. Never on the Amiga's own drives: the Amiga can't run them | Downloads the archives, unpacks them, adds the artwork and builds the collections |
+| **The Amiga program**: `A314RetroplayGUI` and its icon, `A314RetroplayGUI.info`. Only for an Amiga with an A314 | **On the Amiga, anywhere you like**: `Work:Tools`, `SYS:Utilities`, a drawer of its own. It does not run on Mac OSX or Linux | The window on the Workbench that tells the Pi what to do, shows how far it is, and copies the finished games to the Amiga |
 
-### 3. Run the setup
+**The scripts (A314 Pi / Linux / Mac OSX).** Everything they make (downloads, artwork, finished collections, logs) goes **inside the `whdsync` folder**, unless you point the collection at another drive, so put it where there is space:
+
+- **A314:** on the Pi's drive, as `PI0:whdsync`. The three lines in step 1 have already done that. The Amiga has to see this folder, because the settings and the finished games are in it.
+- **Linux, or a Pi without an A314:** for example `/home/pi/whdsync`.
+- **Mac OSX:** for example `~/Amiga/whdsync`. Avoid folders that iCloud keeps in step, such as Desktop and Documents.
+
+**The Amiga program (A314 only).** Drag `A314RetroplayGUI` from `PI0:whdsync` to wherever you want it on the Amiga; the icon comes along. You can also leave it in `PI0:whdsync` and start it from there. It keeps its own few settings in a small file beside itself, so the drawer must not be write-protected.
+
+---
+
+## Running it from the Amiga (A314)
+
+With an [A314](https://github.com/niklasekstrom/a314) bridge, the Pi inside your Amiga does the downloading and building while you drive it from Workbench, in a window of its own: **A314RetroplayGUI**.
+
+| Workbench 2.0 and later | Workbench 1.3 |
+|---|---|
+| ![A run, on Workbench 2 and later](docs/amiga-window-20.png) | ![A copy, in Workbench 1.3 colours](docs/amiga-window-13.png) |
+
+### You don't need to know Linux
+
+Once the files are on the Pi's drive (the three lines in [step 1](#1-get-the-files)), everything is done from this window on the Workbench. You never have to log in to the Pi.
+
+### What the program does for you
+
+| | Who does it |
+|---|---|
+| Put the `whdsync` folder on the Pi's drive | **You**, once: [step 1](#1-get-the-files) |
+| Mount the Pi's drive on the Workbench | The program: **Mount Pi** |
+| Find the folders on the Pi | The program. It asks before it changes anything |
+| Install the tools the Pi needs (`wget`, `lha`, `7z`, `unar`, `unlzx` and so on) | The program has the Pi do it, by itself, before the first run. See the note below |
+| Settings: which collections, which artwork, where to build | **You choose**, in the window. No files to edit |
+| Download the archives and the artwork, unpack, sort, build | The program has the Pi do it: **Start** |
+| Copy the finished games to your Amiga's drive | The program: **Copy after a build** or **Copy now** |
+| Update every night, by itself | Optional, and not in the window. **You** switch it on, once, in a Shell on the Amiga: `cd PI0:whdsync`, then `pi bash install_cron.sh`. Without it, press **Start** whenever you like |
+
+**The one exception: a Pi that asks for a password.** On many a Raspberry Pi, software can be installed without one, and then there is nothing to do. If yours wants a password, the program can't type it for you. It says so on its Output page. Then type this, once, in a Shell on the Amiga, and the Pi's password when it asks:
+
+```
+cd PI0:whdsync
+pi bash setup.sh --tools
+```
+
+### What you need on the Amiga
+
+- An A314 that works: the Pi switched on and connected to the internet, and the A314 software installed on both sides, as its [own instructions](https://github.com/niklasekstrom/a314) say. whdsync does not install the A314 software. A quick test, in a Shell on the Amiga: `pi uname` should answer `Linux`.
+- The A314's `pi` command in `C:`, and for the Pi's drive `L:a314fs` and `DEVS:a314.device`.
+- Workbench 1.3 or later, up to 3.2.x, and a 640 × 200 screen. MUI is not needed. On 1.3 the standard `Run` command has to be in `C:` too.
+- Room for the games: a drive or a drawer to copy them to. For a PFS3 drive, `setfnsize` in `C:` as well ([why](#long-names)).
+- Space on the Pi for the downloads and the collections. If the card is small, build one collection instead of all five. (If you know your way around the Pi: **Build on (Pi folder)**, on the **Collections** page of **Advanced**, puts them on a USB drive. The Amiga has to be able to see that folder too, or it can't copy the games.)
+
+### Setting it up
+
+1. Start `A314RetroplayGUI`. The first time, it opens on its **Set-up** page. (Workbench 1.3 only shows drawers and files that have icons: start it from a Shell, or copy it off the Pi's drive with a file manager.)
+2. Check these four lines. If you followed step 1 there is usually nothing to change:
+
+   | Line | Usually | What it is |
+   |---|---|---|
+   | Pi drive | `PI0:` | The Pi's drive on the Amiga. Any name will do, such as `PI1:` or `PIDRIVE:` |
+   | Pi folder | `/home/pi` | The folder on the Pi that `whdsync` is in. If it is another one, **Mount Pi** finds out and offers to change it: say yes |
+   | Scripts folder | `whdsync` | Where `start.sh` is, inside the Pi folder (`whdsync/scripts` if you let `./setup.sh` tidy the scripts away). If it is somewhere else: the full path, starting with `/` |
+   | Pi command | `pi` | What runs a Pi program from an Amiga Shell |
+
+3. Press **Mount Pi**, even if the Pi's drive is on the Workbench already: it also makes sure that the Amiga and the Pi mean the same folder.
+4. Press **Check set-up**, then **Check server**. If tools are missing on the Pi, the first run installs them by itself; **Install what's missing** on the Tools page does it now.
+5. On the **Build** page choose **RTG**, **AGA**, **ECS** or **All of them**. To have the games copied when they are ready, tick **Copy after a build** and pick a drawer at **Copy into**.
+6. Press **Start**. The first run downloads everything and takes many hours, so leave the Amiga and the Pi on overnight. After that, a run takes minutes.
+
+### Using the window
+
+**Mounting the Pi's drive.** The settings and the finished games are on the Pi's drive, so it has to be mounted. **Mount Pi**, on the Set-up and Tools pages, does that; when the window opens and the drive isn't there, it offers to mount it and then shows the **Status**. **Start** always asks when the drive is missing, and goes on by itself once it is mounted; the other buttons ask too, until you choose "Go on without". It first sees whether the Pi answers, because the A314's file system gives up for good when it is mounted while the Pi is still starting. Then it uses the first of these that has an entry for the drive: `DEVS:DOSDrivers`, `SYS:Storage/DOSDrivers`, `DEVS:Mountlist`, `DEVS:a314fs-mountlist`. If none has, it makes the entry the A314 software comes with; for that, `L:a314fs` and `DEVS:a314.device` have to be there. Nothing is changed in your `DEVS:`, so the drive is mounted until the next restart.
+
+The A314 software shows the folder `/home/pi/a314shared` as the drive unless you changed `"path"` in `/etc/opt/a314/a314fs.conf` on the Pi. If the drive's folder and "Pi folder" don't match while the scripts are on the drive, the window says so and offers to put it right.
+
+**Everyday use.** On the **Build** page choose **All of them**, **RTG**, **AGA** or **ECS** and press **Start**. Rest the pointer on anything for a moment and a note says what it does and which option or setting it stands for; the **Help** page has the rest. Everything works from the keyboard as well.
+
+| Page | What is on it |
+|---|---|
+| Build | What to build, and whether and where to copy the games afterwards. The command it will give the Pi is shown underneath |
+| Copy | The same choices about copying, with every folder that can be left out |
+| Server | The answer of **Check server** — can the download server be reached, does it let you in, and if not, why not and what to do — and the settings for it: addresses, folder, attempts, how long to wait, pause between files |
+| Tools | Mount Pi, check set-up, check server, install what's missing, status, artwork status, fetch newer artwork, what failed, try those again, where the space went, is there a new release, test notification, clear a stale lock, check name length, save the output to a file |
+| Set-up | How this Amiga reaches the Pi: its drive, your folder on it, and **Mount Pi** |
+| Output | What the Pi says, as it happens |
+| Help | A short guide |
+
+Tick **Advanced** at the bottom left for the rest. The Build page then makes way for **Task** (every task `start.sh` has, and every option for it; what a task doesn't use is greyed out) and **This run** (filesystem, artwork order, jobs and so on, for one run only), and there are pages for the settings: **Collections**, **Artwork**, **Downloads**, **Server**, **System** and **Copy**.
+
+**Check server** is one of the buttons at the bottom of the window, so it is always at hand. It runs `start.sh --check-server`, downloads nothing, and shows the answer on the Server page. **Check set-up** (`doctor.sh`) asks the same question as part of its round.
+
+**Stop** stops the run on the Pi itself, the way Ctrl-C does: it finishes tidily first, and the next run carries on from there. Press it again to cut the run off; five seconds later the buttons are back, whatever the Pi or its `pi` command is doing. Closing the window during a run asks first, and then stops the run too; that always works as well.
+
+If a run ever seems to go on without the window, end it from any Shell on the Amiga, or on the Pi itself:
+
+```
+cd PI0:whdsync
+pi python3 a314_run.py --stop
+```
+
+**Restarting the Pi.** Don't use `sudo shutdown` or `sudo reboot` through `pi` while the Amiga is using the Pi. Everything that reads the Pi's disk (`PI0:`) at that moment, Workbench included, waits for an answer that never comes, and the Amiga can freeze. Close this window and every drawer and program on the Pi's disk first, and restart the Amiga once the Pi is back.
+
+**Save settings** writes your changes to `retroplay.conf` in the `whdsync` folder on the Pi's drive. Only the settings you changed are touched, each on its own line where it already is; comments and everything else stay exactly as they were, and the previous file is kept as `retroplay.conf.bak`. Choosing which collections to build also updates `ARTWORK_PACKS` to match, as `./setup.sh` does. If you press Start with changes not yet saved, it asks first.
+
+**Copying to the Amiga.** Tick **Copy after a build** and pick the drawer once at **Copy into** — your games drive or drawer; `WHDLoad/`, `HD_Loaders/` and `JST/` are made inside it. After a build that worked, the window copies either **the latest new games only** (the dated folder the run made, which is quick) or **everything new or changed** in the collection. A file is only copied when the Amiga has no copy or an older one, it is written under a temporary name and renamed once complete, and its date, protection bits and comment are carried across. **Copy now** does the same without a run; **Stop** ends a copy part-way.
+
+**Folders to copy** says which folders inside `WHDLoad/` come along. Untick **Languages**, **AGA**, **CD32** or **CDTV** on the Build page; the Copy page has **NTSC**, **MT32**, **Games**, **Demos** and **Magazines** as well. AGA games among the languages go the same way as the others. The choice is only about copying: the collection on the Pi stays complete, and what was copied before is not deleted. `HD_Loaders/` and `JST/` are always copied.
+
+<a id="long-names"></a>**Long names on a PFS3 drive.** A PFS3 drive allows names of 31 characters until it is told otherwise, and copying longer ones could corrupt it. So when **Amiga filesystem** is PFS, the window runs `setfnsize` for the drive in **Copy into** before the first copy, and when you choose PFS or another drawer. If the drive isn't set to 107 yet, it offers to run `setfnsize <drive:> 107` for you, and checks afterwards that it worked. Nothing is changed without your yes: it touches none of your files, but PFS3 has no way to make the number smaller again. **Check name length** on the Tools page asks at any time. (107 means names of up to 106 characters: PFS3 counts one more.)
+
+If `setfnsize` is not on your Amiga, the window warns you before the copy. It is on [Aminet](https://www.aminet.net), in [disk/misc/PFS3_53.lha](https://aminet.net/disk/misc/PFS3_53.lha). Copy **only** `setfnsize` from it to `C:`; the other tools in there may be out of date and cause problems of their own. It needs Kickstart 2.04 or newer.
+
+**The line at the bottom** says in a few words what is going on, how long it has taken and how far it is, and the line itself is the bar: the colour fills it from the left, behind the text. When nobody can say how far it is, as while the server is being asked, a block goes to and fro instead.
+
+### For the curious
+
+**How it works.** The window starts `pi python3 <scripts folder>/a314_run.py <script> <options>`. `a314_run.py` runs the script, turns accents and symbols into plain text (the A314 software ends a run when half of such a letter arrives), and reports the real exit code, which the `pi` command does not. You can try the same line in a Shell.
+
+**Building it yourself** is not necessary. If you change `a314_retroplay_gui.c`, `amiga/build.sh` makes the program on any Debian, Ubuntu or Raspberry Pi OS machine with `sudo apt install gcc-m68k-linux-gnu` and the NDK's include files; commands for vbcc, SAS/C and m68k-amigaos-gcc are at the top of the source, but only `build.sh` has been tried with this version.
+
+---
+
+## Mac OSX / Linux Setup
+
+**For Macs and Linux computers. With an A314 this part is optional**: the Amiga program has the Pi do all of it, as [described above](#what-the-program-does-for-you). Everything here is typed in a terminal on the Mac or the Linux computer, in the `whdsync` folder from step 1; nothing is typed on the Amiga.
+
+### Run the setup
 
 ```bash
 ./setup.sh
@@ -112,9 +256,18 @@ It's safe to run again at any time: every step checks first and only does what's
 
 `./doctor.sh` says which of these applies to your machine. `AUTO_INSTALL="no"` in `retroplay.conf` turns it off. On a Mac it is off unless you set `AUTO_INSTALL="yes"`. Everything installed this way is recorded, and `./uninstall_deps.sh` removes it again.
 
----
+### If it says "Permission denied"
 
-## Your first run
+The scripts are marked as executable already. Unpacking or copying them from the Amiga side, or by way of a USB stick or a network drive, can lose that mark. Go to the folder you unpacked the scripts to (for example `whdsync/scripts`) and set it again:
+
+```bash
+cd /home/pi/whdsync/scripts     # the folder with start.sh in it
+sudo chmod +x *
+```
+
+The Amiga program doesn't need the mark.
+
+### Your first run
 
 ```bash
 ./start.sh --plan      # optional: shows what WOULD happen (and which names would be cleaned); changes nothing
@@ -146,6 +299,8 @@ Five collections is five times the space and five times the artwork merge. On a 
 ---
 
 ## Everyday use
+
+These are for a terminal on the Mac, the Linux computer or the Pi. On an Amiga with an A314, the window does the same: see [Using the window](#using-the-window).
 
 ```bash
 ./start.sh                 # menu, if you'd rather not remember options
@@ -372,78 +527,6 @@ or run the script yourself without `--apply`: `python3 amiga_names.py build/retr
 
 ---
 
-## Running it from the Amiga (A314)
-
-With an [A314](https://github.com/niklasekstrom/a314) bridge, the Pi inside your Amiga does the downloading and building while you drive it from Workbench, in a window of its own: **A314RetroplayGUI**.
-
-| Workbench 2.0 and later | Workbench 1.3 |
-|---|---|
-| ![A run, on Workbench 2 and later](docs/amiga-window-20.png) | ![A copy, in Workbench 1.3 colours](docs/amiga-window-13.png) |
-
-**It needs** Workbench 1.3 or later (up to 3.2.x), a 640 × 200 screen, and the A314 software's `pi` command in `C:`. Nothing else: MUI is no longer used. On 1.3 the standard `Run` command has to be in `C:` too.
-
-**Setting it up**
-
-1. `A314RetroplayGUI` and its icon come ready-made in the whdsync folder. Leave them there — the folder holding `build/` and `downloads/`, for example `PI0:whdsync` seen from the Amiga — and start it from there. Then it finds `retroplay.conf` and the finished games by itself. Workbench 1.3 only shows drawers and files that have icons: start it from a Shell, or drag the icon out with a file manager.
-2. On the **Set-up** page check these lines (`./doctor.sh` on the Pi prints what belongs in them):
-
-   | Line | Usually | What it is |
-   |---|---|---|
-   | Pi drive | `PI0:` | The Pi's drive on the Amiga. Any name will do, such as `PI1:` or `PIDRIVE:` |
-   | Pi folder | `/home/pi` | Your folder on the Pi. If it is another one, give the full path, starting with `/` |
-   | Scripts folder | `whdsync` | Where `start.sh` is, inside the Pi folder (`whdsync/scripts` if you let `./setup.sh` tidy the scripts away). If it is somewhere else: the full path, starting with `/` |
-   | Pi command | `pi` | What runs a Pi program from an Amiga Shell |
-
-3. Press **Mount Pi**, if the Pi's drive isn't on the Workbench yet, then **Check set-up**, then **Check server**. If something is missing on the Pi, a run installs it by itself; **Install what's missing** on the Tools page does it now. If the Pi wants a password for that, the Output page says what to type — it can be done from an Amiga Shell too: `pi bash /home/pi/whdsync/setup.sh --tools`.
-
-**Mounting the Pi's drive.** The settings and the finished games are on the Pi's drive, so it has to be mounted. **Mount Pi**, on the Set-up and Tools pages, does that; when the window opens and the drive isn't there, it offers to mount it and then shows the **Status**. **Start** always asks when the drive is missing, and goes on by itself once it is mounted; the other buttons ask too, until you choose "Go on without". It first sees whether the Pi answers, because the A314's file system gives up for good when it is mounted while the Pi is still starting. Then it uses the first of these that has an entry for the drive: `DEVS:DOSDrivers`, `SYS:Storage/DOSDrivers`, `DEVS:Mountlist`, `DEVS:a314fs-mountlist`. If none has, it makes the entry the A314 software comes with; for that, `L:a314fs` and `DEVS:a314.device` have to be there. Nothing is changed in your `DEVS:`, so the drive is mounted until the next restart.
-
-The A314 software shows `/home/pi/a314shared` as the drive unless you changed `"path"` in `/etc/opt/a314/a314fs.conf` on the Pi. If the drive's folder and "Pi folder" don't match while the scripts are on the drive, the window says so and offers to put it right.
-
-**Everyday use.** On the **Build** page choose **All of them**, **RTG**, **AGA** or **ECS** and press **Start**. Rest the pointer on anything for a moment and a note says what it does and which option or setting it stands for; the **Help** page has the rest. Everything works from the keyboard as well.
-
-| Page | What is on it |
-|---|---|
-| Build | What to build, and whether and where to copy the games afterwards. The command it will give the Pi is shown underneath |
-| Copy | The same choices about copying, with every folder that can be left out |
-| Server | The answer of **Check server** — can the download server be reached, does it let you in, and if not, why not and what to do — and the settings for it: addresses, folder, attempts, how long to wait, pause between files |
-| Tools | Mount Pi, check set-up, check server, install what's missing, status, artwork status, fetch newer artwork, what failed, try those again, where the space went, is there a new release, test notification, clear a stale lock, check name length, save the output to a file |
-| Set-up | How this Amiga reaches the Pi: its drive, your folder on it, and **Mount Pi** |
-| Output | What the Pi says, as it happens |
-| Help | A short guide |
-
-Tick **Advanced** at the bottom left for the rest. The Build page then makes way for **Task** (every task `start.sh` has, and every option for it; what a task doesn't use is greyed out) and **This run** (filesystem, artwork order, jobs and so on, for one run only), and there are pages for the settings: **Collections**, **Artwork**, **Downloads**, **Server**, **System** and **Copy**.
-
-**Check server** is one of the buttons at the bottom of the window, so it is always at hand. It runs `start.sh --check-server`, downloads nothing, and shows the answer on the Server page. **Check set-up** (`doctor.sh`) asks the same question as part of its round.
-
-**Stop** stops the run on the Pi itself, the way Ctrl-C does: it finishes tidily first, and the next run carries on from there. Press it again to cut the run off; five seconds later the buttons are back, whatever the Pi or its `pi` command is doing. Closing the window during a run asks first, and then stops the run too; that always works as well.
-
-If a run ever seems to go on without the window, end it from any Shell on the Amiga, or on the Pi itself:
-
-```
-pi python3 /home/pi/whdsync/a314_run.py --stop
-```
-
-**Restarting the Pi.** Don't use `sudo shutdown` or `sudo reboot` through `pi` while the Amiga is using the Pi. Everything that reads the Pi's disk (`PI0:`) at that moment, Workbench included, waits for an answer that never comes, and the Amiga can freeze. Close this window and every drawer and program on the Pi's disk first, and restart the Amiga once the Pi is back.
-
-**Save settings** writes your changes to `retroplay.conf` in the program's folder. Only the settings you changed are touched, each on its own line where it already is; comments and everything else stay exactly as they were, and the previous file is kept as `retroplay.conf.bak`. Choosing which collections to build also updates `ARTWORK_PACKS` to match, as `./setup.sh` does. If you press Start with changes not yet saved, it asks first.
-
-**Copying to the Amiga.** Tick **Copy after a build** and pick the drawer once at **Copy into** — your games drive or drawer; `WHDLoad/`, `HD_Loaders/` and `JST/` are made inside it. After a build that worked, the window copies either **the latest new games only** (the dated folder the run made, which is quick) or **everything new or changed** in the collection. A file is only copied when the Amiga has no copy or an older one, it is written under a temporary name and renamed once complete, and its date, protection bits and comment are carried across. **Copy now** does the same without a run; **Stop** ends a copy part-way.
-
-**Folders to copy** says which folders inside `WHDLoad/` come along. Untick **Languages**, **AGA**, **CD32** or **CDTV** on the Build page; the Copy page has **NTSC**, **MT32**, **Games**, **Demos** and **Magazines** as well. AGA games among the languages go the same way as the others. The choice is only about copying: the collection on the Pi stays complete, and what was copied before is not deleted. `HD_Loaders/` and `JST/` are always copied.
-
-**Long names on a PFS3 drive.** A PFS3 drive allows names of 31 characters until it is told otherwise, and copying longer ones could corrupt it. So when **Amiga filesystem** is PFS, the window runs `setfnsize` for the drive in **Copy into** before the first copy, and when you choose PFS or another drawer. If the drive isn't set to 107 yet, it offers to run `setfnsize <drive:> 107` for you, and checks afterwards that it worked. Nothing is changed without your yes: it touches none of your files, but PFS3 has no way to make the number smaller again. **Check name length** on the Tools page asks at any time. (107 means names of up to 106 characters: PFS3 counts one more.)
-
-If `setfnsize` is not on your Amiga, the window warns you before the copy. It is on [Aminet](https://www.aminet.net), in [disk/misc/PFS3_53.lha](https://aminet.net/disk/misc/PFS3_53.lha). Copy **only** `setfnsize` from it to `C:`; the other tools in there may be out of date and cause problems of their own. It needs Kickstart 2.04 or newer.
-
-**The line at the bottom** says in a few words what is going on, how long it has taken and how far it is, and the line itself is the bar: the colour fills it from the left, behind the text. When nobody can say how far it is, as while the server is being asked, a block goes to and fro instead.
-
-**How it works.** The window starts `pi python3 <scripts folder>/a314_run.py <script> <options>`. `a314_run.py` runs the script, turns accents and symbols into plain text (the A314 software ends a run when half of such a letter arrives), and reports the real exit code, which the `pi` command does not. You can try the same line in a Shell.
-
-**Building it yourself** is not necessary. If you change `a314_retroplay_gui.c`, `amiga/build.sh` makes the program on any Debian, Ubuntu or Raspberry Pi OS machine with `sudo apt install gcc-m68k-linux-gnu` and the NDK's include files; commands for vbcc, SAS/C and m68k-amigaos-gcc are at the top of the source, but only `build.sh` has been tried with this version.
-
----
-
 ## Staying up to date
 
 Once a day, a run will tell you if a newer release exists:
@@ -549,7 +632,7 @@ It checks the whole setup and, for anything wrong, tells you the command that fi
 | **Mount Pi** says the Pi does not answer yet | The Pi needs a minute or so after switching on. Try again then; nothing has been mounted meanwhile, on purpose |
 | **Mount Pi** says the drive is in the Amiga's list, but does not answer or can't be read | It was mounted, perhaps by your `S:User-Startup` or `DEVS:DOSDrivers`, before the Pi was ready. Restart the Amiga while the Pi stays on. To keep it from happening, take that entry out and use the button |
 | The A314 window says "The A314 did not answer" | The Pi is still starting (it needs a minute or so), or its A314 service isn't running |
-| "This machine asks for a password before it installs anything" | A tool is missing and nobody was there to type the password. Run `./setup.sh --tools` once at the Pi or over SSH, or `pi bash /home/pi/whdsync/setup.sh --tools` in a Shell on the Amiga |
+| "This machine asks for a password before it installs anything" | A tool is missing and nobody was there to type the password. Run `./setup.sh --tools` once at the Pi or over SSH, or, in a Shell on the Amiga, `cd PI0:whdsync` and then `pi bash setup.sh --tools` |
 | "unlzx is not installed" | A warning, not a stop: the few `.lzx` archives are tried with `unar`. A run tries to build it once a day; `./setup.sh --tools` does it now |
 | "scripts are not from the same version" | Some files weren't updated. Copy the whole set across |
 | "no UTF-8 locale is installed" / "no ISO-8859-1 locale is installed" | A warning, not a stop: the run carries on, and a few old archives may extract with odd names. `./setup.sh` adds the locales. Any of `en_GB`, `en_AU`, `en_US` or `C.UTF-8` will do |
