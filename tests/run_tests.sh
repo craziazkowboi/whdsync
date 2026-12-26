@@ -2727,7 +2727,7 @@ _new="$(awk -F'[|,. -]+' '/library, -/ { split($0, a, ":"); lib=$2; off=$NF
         lim = lib=="exec" ? 630 : lib=="dos" ? 222 : lib=="intuition" ? 468 : lib=="graphics" ? 654 : lib=="console" ? 48 : 0
         if (off+0 > lim) print a[1] }' "$REPO/amiga/calls.s" | sort | tr '\n' ' ')"
 check "the list of system calls newer than 1.3 is the known one ($_new)" \
-  '[ "$_new" = "AllocAslRequest AslRequest CreateNewProc FreeAslRequest FreeScreenDrawInfo GetScreenDrawInfo LockPubScreen OpenWindowTagList SetFileDate SystemTagList UnlockPubScreen " ]'
+  '[ "$_new" = "AllocAslRequest AslRequest CreateNewProc FreeAslRequest FreeDiskObject FreeScreenDrawInfo GetDefDiskObject GetScreenDrawInfo LockPubScreen OpenWindowTagList PutDiskObject SetFileDate SystemTagList UnlockPubScreen " ]'
 for _f in $_new; do
   # the functions that call it, each with whether v36 is looked at first
   _u="$(awk -v f="$_f" '/^[a-z].*\)$/ { name=$0; seen=0 } /v36|pubScreen\)/ { seen=1 }
@@ -3261,14 +3261,15 @@ if command -v cc >/dev/null 2>&1; then
     grep FAIL "$T/gh_names.log" | sed 's/^/      /'
     # The copy itself, on real files: read-only ones, cut names, a full drive
     FP="$T/guifiles"; FB="$FP/PI0:build/retro_rtg/WHDLoad"; FL=AVeryLongGameNameWithoutAnySpaces
-    setup mkdir -p "$FB/Games/A/Alpha/data" "$FB/Games/B/Beta" "$FB/Demos/L/$FL" "$FB/Games/L/TwentyEightLettersForAName12" "$FP/PI0:build/retro_rtg/HD_Loaders" "$FP/Work:G" "$FP/Short:G"
+    setup mkdir -p "$FB/Games/A/Alpha/data" "$FB/Games/B/Beta" "$FB/Demos/L/$FL" "$FB/Games/L/TwentyEightLettersForAName12" "$FB/Games/A/Alpha/ADrawerWithTwentyEightChars_" "$FP/PI0:build/retro_rtg/HD_Loaders" "$FP/Work:G" "$FP/Short:G"
     touch "$FP/PI0:" "$FP/Work:" "$FP/Short:"
     for f in Games/A/Alpha/game.slave Games/A/Alpha.info Games/A/Alpha/data/disk.1 Games/A/Alpha/ReadMe.info Games/B/Beta/b.slave Games/B/Beta.info \
-             Demos/L/$FL/x.slave Demos/L/$FL.info Games/L/TwentyEightLettersForAName12/t Games/L/TwentyEightLettersForAName12.info ../HD_Loaders/tool; do echo "$f" > "$FB/$f"; done
+             Demos/L/$FL/x.slave Demos/L/$FL.info Games/L/TwentyEightLettersForAName12/t Games/L/TwentyEightLettersForAName12.info Games/A/Alpha/ADrawerWithTwentyEightChars_/z \
+             ../HD_Loaders/tool ../HD_Loaders/ToolsForTheHardDiskAndMoreThingsOne.lha ../HD_Loaders/ToolsForTheHardDiskAndMoreThingsTwo.lha; do echo "$f" > "$FB/$f"; done
     chmod 444 "$FB/Games/A/Alpha.info" "$FB/Games/A/Alpha/ReadMe.info" "$FB/Games/B/Beta/b.slave"
     gh_at "$FP" files files
-    check "the copy to the Amiga: every file comes along, icons and read-only ones too, and what can't is said" \
-      '[ "$(grep -c PASS "$T/gh_files.log")" -eq 15 ] && ! grep -q FAIL "$T/gh_files.log"'
+    check "the copy to the Amiga: every file comes along, icons and read-only ones too; drawers get icons, long names keep their ending" \
+      '[ "$(grep -c PASS "$T/gh_files.log")" -eq 24 ] && ! grep -q FAIL "$T/gh_files.log"'
     grep FAIL "$T/gh_files.log" | sed 's/^/      /'
     gh text
     check "every text fits its place, every control has a tooltip, every page fits 640 x 200" \

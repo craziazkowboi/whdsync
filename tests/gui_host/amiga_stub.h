@@ -131,6 +131,9 @@ struct FileRequester { STRPTR fr_File, fr_Drawer; };
 #define ASLFR_InitialDrawer (TAG_USER + 0x80009)
 #define ASLFR_DrawersOnly (TAG_USER + 0x8002F)
 /* workbench */
+#define WBDRAWER 2
+#define NO_ICON_POSITION ((LONG)0x80000000)
+struct DiskObject { LONG do_CurrentX, do_CurrentY; };
 struct WBArg { BPTR wa_Lock; BYTE *wa_Name; };
 struct WBStartup { struct Message sm_Message; struct MsgPort *sm_Process; BPTR sm_Segment; LONG sm_NumArgs; char *sm_ToolWindow; struct WBArg *sm_ArgList; };
 

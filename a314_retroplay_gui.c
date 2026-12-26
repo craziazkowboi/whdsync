@@ -94,6 +94,7 @@
 #include <libraries/asl.h>
 #include <utility/tagitem.h>
 #include <workbench/startup.h>
+#include <workbench/workbench.h>
 
 #include <proto/exec.h>
 #include <proto/dos.h>
@@ -101,11 +102,15 @@
 #include <proto/graphics.h>
 #include <proto/console.h>
 #include <proto/asl.h>
+/* icon.library: its own header brings in too much of datatypes.library */
+struct DiskObject *GetDefDiskObject(LONG type);
+LONG PutDiskObject(STRPTR name, struct DiskObject *icon);
+void FreeDiskObject(struct DiskObject *icon);
 
 #include <string.h>
 
-#define APP_RELEASE  "0.9.6"
-const char versionTag[] = "$VER: A314RetroplayGUI 0.9.6 (26.12.2026)";
+#define APP_RELEASE  "0.9.7"
+const char versionTag[] = "$VER: A314RetroplayGUI 0.9.7 (26.12.2026)";
 
 /* Room for the ASL requester and a deep drawer walk. SAS/C and libnix read
    this; the icon asks for the same from Workbench. */
@@ -141,7 +146,7 @@ static char fConf[PATH_SIZE], fConfNew[PATH_SIZE], fConfBak[PATH_SIZE], fPrefs[4
 
 struct IntuitionBase *IntuitionBase = NULL;
 struct GfxBase *GfxBase = NULL;
-struct Library *AslBase = NULL;
+struct Library *AslBase = NULL, *IconBase = NULL;
 struct Device *ConsoleDevice = NULL;
 
 /* A second process of ours starts in ChildMain(), without the register SAS/C
@@ -2977,6 +2982,12 @@ static long cpIcons;              /* of those skipped or failed: .info files */
 static long cpShut;               /* files the Pi would not open for this Amiga */
 static int cpCut;                 /* this drive cuts names off after so many characters; 0 not seen */
 static BOOL cpFull;               /* the drive is full */
+static int cpLimit;               /* how many characters of a name this drive keeps; 0 not known yet */
+static long cpShort, cpMade;      /* names shortened, and icons made for drawers */
+static int limitIs = 0;           /* what setfnsize said about that, */
+static char limitDrive[64];       /* and for which drive */
+static BOOL DestDrive(char *out, int size);
+static BOOL SameName(const char *a, const char *b);
 static BOOL cpLast;               /* the Pi has been asked to open them: now say which stay shut */
 static BOOL copyAgain = FALSE;    /* once the Pi has done that */
 static char copyWhat[16];         /* the collection being copied */
@@ -3071,6 +3082,132 @@ static BOOL IsUnit(const char *name)
     return (name[0] && !name[1]) || (name[0] == '0' && strlen(name) <= 3) ? TRUE : FALSE;
 }
 
+/* ---- names that are too long for the drive ----
+   Left to itself, a drive cuts off the end of a name: "Long name.inf". So the
+   part before the last dot is made shorter here, and what comes after it (.info,
+   .lha) stays. Two characters worked out from the whole name go before the dot,
+   so that names that begin alike don't become one, and a name is shortened to
+   the same one each time. A drawer with an icon is shortened as its icon is,
+   because Workbench needs the two to match. */
+#define ICON_LEN 5                  /* ".info" */
+
+static void FindLimit(void)
+{
+    static char path[PATH_SIZE], probe[108], drive[64], line[LINE_SIZE];
+    struct FileInfoBlock *fib;
+    BPTR f;
+    cpLimit = 30;                                        /* what every Amiga drive can do */
+    if (limitIs && DestDrive(drive, sizeof drive) && SameName(drive, limitDrive)) cpLimit = limitIs;
+    else {
+        /* An empty file with a very long name: how much of it is kept? */
+        CopyStr(probe, "whdsync_tries_how_long_a_name_may_be_", sizeof probe);
+        while (strlen(probe) < 106) AppendStr(probe, "x", sizeof probe);
+        if (JoinPath(T(strCopyDest), probe, path, sizeof path) && (f = Open((STRPTR)path, MODE_NEWFILE)) != 0) {
+            Close(f);
+            f = Lock((STRPTR)path, ACCESS_READ);
+            fib = NewFib();
+            if (f && fib && Examine(f, fib) && strlen((const char *)fib->fib_FileName) >= 20)
+                cpLimit = (int)strlen((const char *)fib->fib_FileName);
+            if (f) UnLock(f);
+            FreeFib(fib);
+            DeleteFile((STRPTR)path);
+        }
+    }
+    if (cpLimit >= 100) return;
+    CopyStr(line, "Names can have ", sizeof line);
+    AppendNum(line, cpLimit, sizeof line);
+    AppendStr(line, " characters on this drive. Longer ones are shortened before the dot.", sizeof line);
+    AddLog(line);
+}
+
+/* The name for the Amiga. icon: this is a drawer, and has one. TRUE: shortened */
+static BOOL FitName(const char *name, BOOL drawer, BOOL icon, char *out, int size)
+{
+    static const char digit[] = "0123456789ABCDEFGHJKLMNPQRSTUVWXYZ";
+    int n = (int)strlen(name), ext = 0, stem, keep, i;
+    unsigned long h = 5381;
+    CopyStr(out, name, size);
+    if (icon) n += ICON_LEN;
+    if (n <= 30) return FALSE;
+    if (!cpLimit) FindLimit();
+    if (n <= cpLimit) return FALSE;
+    n = (int)strlen(name);
+    if (!drawer) {
+        for (i = n - 1; i > 0 && name[i] != '.'; i--) ;
+        if (i > 0 && n - i <= 12) ext = n - i;           /* else it is no more than a dot in a name */
+    }
+    stem = n - ext;
+    for (i = 0; i < stem; i++) {
+        int c = (unsigned char)name[i];
+        if (c >= 'A' && c <= 'Z') c += 32;
+        h = (h * 33 + c) & 0xffffffffUL;
+    }
+    keep = cpLimit - (drawer ? ICON_LEN : ext) - 3;
+    if (keep > stem) keep = stem;
+    out[keep] = '_';
+    out[keep + 1] = digit[h % 34];
+    out[keep + 2] = digit[h / 34 % 34];
+    CopyStr(out + keep + 3, name + stem, size - keep - 3);
+    return TRUE;
+}
+
+/* ---- icons for the drawers that hold the games ----
+   The archives have an icon for each game, but WHDLoad, Games and A to Z are
+   whdsync's own drawers, and the Workbench shows nothing without an icon. */
+/* A drawer icon for Workbench 1.x, which has no default one to ask for */
+static const UWORD drawerIcon[] = {
+    0xe310, 0x0001, 0x0000, 0x0000, 0x0000, 0x0000, 0x0030, 0x0013, 0x0004, 0x0003, 0x0001, 0x0000,
+    0x0001, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000,
+    0x0200, 0x0000, 0x0000, 0x0000, 0x0000, 0x8000, 0x0000, 0x8000, 0x0000, 0x0000, 0x0001, 0x0000,
+    0x0000, 0x0000, 0x0000, 0x0032, 0x0028, 0x0190, 0x0078, 0xffff, 0x0000, 0x0000, 0x0200, 0x007f,
+    0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x005a, 0x0028,
+    0xffff, 0xffff, 0x0001, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0030, 0x0012, 0x0002,
+    0x0000, 0x0001, 0x0300, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000,
+    0x0000, 0x0000, 0x0fff, 0xffff, 0xfff0, 0x0fff, 0xffff, 0xfff0, 0x0f00, 0x0000, 0x00f0, 0x0f3f,
+    0xffff, 0xfcf0, 0x0f3f, 0xffff, 0xfcf0, 0x0f3f, 0xffff, 0xfcf0, 0x0f3f, 0xffff, 0xfcf0, 0x0f3f,
+    0xffff, 0xfcf0, 0x0f3f, 0xffff, 0xfcf0, 0x0f00, 0x0000, 0x00f0, 0x0fff, 0xffff, 0xfff0, 0x0fff,
+    0xffff, 0xfff0, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000,
+    0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x3fff, 0xffff, 0xfffc, 0x3000, 0x0000, 0x000c, 0x3000,
+    0x0000, 0x000c, 0x30ff, 0xffff, 0xff0c, 0x30c0, 0x0000, 0x030c, 0x30c0, 0x0000, 0x030c, 0x30c0,
+    0x3ffc, 0x030c, 0x30c0, 0x3ffc, 0x030c, 0x30c0, 0x0000, 0x030c, 0x30c0, 0x0000, 0x030c, 0x30ff,
+    0xffff, 0xff0c, 0x3000, 0x0000, 0x000c, 0x3000, 0x0000, 0x000c, 0x3fff, 0xffff, 0xfffc, 0x0000,
+    0x0000, 0x0000, 0x0000, 0x0000, 0x0000
+};
+
+static void MakeIcon(const char *drawer)
+{
+    static char path[PATH_SIZE];
+    struct DiskObject *dob;
+    struct Process *me;
+    APTR was;
+    BPTR f;
+    BOOL ok = FALSE;
+    if (!CopyStr(path, drawer, sizeof path) || !AppendStr(path, ".info", sizeof path) || Exists(path)) return;
+    /* From 2.0 on: the icon this Workbench gives a new drawer */
+    if (v36 && !IconBase) IconBase = OpenLibrary((STRPTR)"icon.library", 36);
+    me = (struct Process *)FindTask(NULL);
+    was = me->pr_WindowPtr;
+    me->pr_WindowPtr = (APTR)-1;                         /* no "Please insert volume ENV" */
+    if (IconBase && (dob = GetDefDiskObject(WBDRAWER)) != NULL) {
+        dob->do_CurrentX = dob->do_CurrentY = NO_ICON_POSITION;
+        /* some systems say 0 for an icon that was written well */
+        ok = (PutDiskObject((STRPTR)drawer, dob) || (IoErr() == 0 && Exists(path))) ? TRUE : FALSE;
+        FreeDiskObject(dob);
+    }
+    me->pr_WindowPtr = was;
+    if (!ok) {
+        f = Open((STRPTR)path, MODE_NEWFILE);
+        if (f) {
+            ok = Write(f, (APTR)drawerIcon, sizeof drawerIcon) == (LONG)sizeof drawerIcon ? TRUE : FALSE;
+            if (!ok && IoErr() == ERROR_DISK_FULL) cpFull = TRUE;
+            if (!CloseOK(f)) ok = FALSE;
+            if (!ok) DeleteFile((STRPTR)path);
+        } else if (IoErr() == ERROR_DISK_FULL) cpFull = TRUE;
+    }
+    if (ok) cpMade++;
+    else NotCopied(TRUE, "COULD NOT MAKE AN ICON: ", path);
+}
+
 #define COPY_OK    0
 #define COPY_SHUT  1                /* the Pi would not open it */
 #define COPY_ERR   2
@@ -3134,9 +3271,8 @@ static int WhatIsThere(const char *dst, const char *name, BOOL *cut, struct File
 /* Copies a file when the Amiga has no copy of it, an older one, or an empty
    one. Whatever the reason, a file that is not copied is said to be. */
 static void CopyIfNewer(const char *src, const char *dst, const char *dstDir,
-                        struct FileInfoBlock *srcFib)
+                        const char *name, BOOL shorter, struct FileInfoBlock *srcFib)
 {
-    const char *name = (const char *)srcFib->fib_FileName;
     struct FileInfoBlock *fib = NewFib();
     BOOL cut, need = TRUE;
     int kind;
@@ -3155,7 +3291,10 @@ static void CopyIfNewer(const char *src, const char *dst, const char *dstDir,
             /* no drive cuts a shorter one, and looking takes time */
             if (strlen(name) >= 30) WhatIsThere(dst, name, &cut, fib);
             if (cut) NotCopied(FALSE, "SKIPPED (this drive cuts the name off): ", src);
-            else cpCopied++;
+            else {
+                cpCopied++;
+                if (shorter) { cpShort++; CopyLogLine("SHORTENED for this drive, to: ", dst); }
+            }
             break;
         case COPY_SHUT:
             cpShut++;
@@ -3177,10 +3316,35 @@ static BOOL EnsureDrawer(const char *path)
     return TRUE;
 }
 
+/* The last part of a path */
+static const char *FilePartOf(const char *path)
+{
+    const char *p = path + strlen(path);
+    while (p > path && p[-1] != '/' && p[-1] != ':') p--;
+    return p;
+}
+
+/* Games, AGA, Languages and so on, and German in Languages */
+static BOOL IsShelfName(const char *name, const char *parent)
+{
+    static const char *const own[] = { "WHDLoad", "HD_Loaders", "JST", "Games", "Demos", "Magazines", "CD32", "Applications" };
+    int i;
+    if (IsUnit(name) || SameName(parent, "Languages")) return TRUE;
+    for (i = 0; i < (int)(sizeof own / sizeof own[0]); i++) if (SameName(name, own[i])) return TRUE;
+    for (i = 0; i < N_DIRS; i++) if (SameName(name, dirNames[i])) return TRUE;
+    return FALSE;
+}
+
 /* Walks a drawer tree and copies it. The drawers still open are kept in a
    list in memory instead of on the stack, which is only 4 KB on 1.3. */
 #define MAX_DEPTH 40
-struct Level { BPTR lock; struct FileInfoBlock *fib; int srcLen, dstLen; };
+struct Level {
+    BPTR lock;
+    struct FileInfoBlock *fib;
+    int srcLen, dstLen;
+    BOOL shelf;                     /* it holds drawers of games, not a game itself */
+    BOOL icons;                     /* it is WHDLoad, or in it */
+};
 
 static BOOL OpenLevel(struct Level *l, const char *src, BOOL counting)
 {
@@ -3196,7 +3360,7 @@ static BOOL OpenLevel(struct Level *l, const char *src, BOOL counting)
 /* counting: only counts the drawers named by one letter, and copies nothing */
 static void CopyTree(const char *srcTop, const char *dstTop, BOOL counting)
 {
-    static char src[PATH_SIZE], dst[PATH_SIZE], from[PATH_SIZE], to[PATH_SIZE];
+    static char src[PATH_SIZE], dst[PATH_SIZE], from[PATH_SIZE], to[PATH_SIZE], fit[108];
     struct Level *lev = (struct Level *)AllocMem(MAX_DEPTH * sizeof *lev, MEMF_PUBLIC);
     int d = 0, unitAt = 0, skip = (int)strlen(srcTop);
     if (!lev) { NotCopied(TRUE, "OUT OF MEMORY at: ", srcTop); return; }
@@ -3204,9 +3368,12 @@ static void CopyTree(const char *srcTop, const char *dstTop, BOOL counting)
     CopyStr(dst, dstTop, sizeof dst);
     if (skip && srcTop[skip - 1] != ':' && srcTop[skip - 1] != '/') skip++;
     if (OpenLevel(&lev[0], src, counting)) d = 1;
+    lev[0].shelf = TRUE;
+    lev[0].icons = FALSE;
     while (d > 0) {
         struct Level *l = &lev[d - 1];
         const char *name = (const char *)l->fib->fib_FileName;
+        BOOL shelf, icon, shorter;
         if (stopAsked || cpFull || !ExNext(l->lock, l->fib)) {
             /* the end of the drawer, or an error half-way through it */
             LONG err = (stopAsked || cpFull) ? 0 : IoErr();
@@ -3218,6 +3385,7 @@ static void CopyTree(const char *srcTop, const char *dstTop, BOOL counting)
             continue;
         }
         if (!strcmp(name, TEMP_NAME)) continue;
+        shelf = icon = shorter = FALSE;
         if (counting) {
             BOOL unit = IsUnit(name);
             if (l->fib->fib_DirEntryType <= 0 || d >= 7) continue;
@@ -3225,16 +3393,33 @@ static void CopyTree(const char *srcTop, const char *dstTop, BOOL counting)
             if (unit) { cpUnits++; continue; }
             HandleEvents(FALSE);
         }
-        if (!JoinPath(src, name, from, sizeof from) || !JoinPath(dst, name, to, sizeof to)) {
+        if (!JoinPath(src, name, from, sizeof from)) {
             if (!counting) NotCopied(FALSE, "SKIPPED (path too long): ", name);
             continue;
         }
         if (!counting && LeftOut(from + skip)) continue;
+        CopyStr(fit, name, sizeof fit);
+        if (!counting) {
+            if (l->fib->fib_DirEntryType > 0) {
+                /* A drawer with an icon beside it on the Pi is a game */
+                shelf = (l->shelf && !IsUnit(FilePartOf(src))) ? TRUE : FALSE;
+                if (shelf || strlen(name) + ICON_LEN > 30)
+                    icon = (CopyStr(to, from, sizeof to) && AppendStr(to, ".info", sizeof to) && Exists(to)) ? TRUE : FALSE;
+                /* ...but for a drawer of whdsync's own that was given one */
+                if (icon && !IsShelfName(name, FilePartOf(src))) shelf = FALSE;
+            }
+            shorter = FitName(name, l->fib->fib_DirEntryType > 0 ? TRUE : FALSE, icon, fit, sizeof fit);
+        }
+        if (!JoinPath(dst, fit, to, sizeof to)) {
+            if (!counting) NotCopied(FALSE, "SKIPPED (path too long): ", name);
+            continue;
+        }
         if (HasIllegalChars(name)) {
             if (!counting) NotCopied(FALSE, "SKIPPED (a character AmigaDOS can't store): ", from);
             continue;
         }
         if (l->fib->fib_DirEntryType > 0) {
+            if (shorter && !IsDrawer(to)) { cpShort++; CopyLogLine("SHORTENED for this drive, to: ", to); }
             if (d >= MAX_DEPTH) NotCopied(FALSE, "SKIPPED (too many drawers deep): ", from);
             else if (!counting && !EnsureDrawer(to)) {
                 if (IoErr() == ERROR_DISK_FULL) cpFull = TRUE;
@@ -3246,11 +3431,14 @@ static void CopyTree(const char *srcTop, const char *dstTop, BOOL counting)
                 CopyStr(src, from, sizeof src);
                 CopyStr(dst, to, sizeof dst);
                 if (!counting && !unitAt && IsUnit(name)) { unitAt = d; cpUnit++; }
+                lev[d].shelf = shelf;
+                lev[d].icons = (l->icons || (d == 1 && SameName(name, "WHDLoad"))) ? TRUE : FALSE;
+                if (shelf && lev[d].icons) MakeIcon(dst);
                 d++;
             }
         } else {
             cpChecked++;
-            CopyIfNewer(from, to, dst, l->fib);
+            CopyIfNewer(from, to, dst, fit, shorter, l->fib);
             Pump();
         }
     }
@@ -3321,6 +3509,7 @@ static void CopyNow(const char *suffix)
     char name[32];
     long mode = V(cyCopyMode);
     int i;
+    BOOL more;                       /* the Pi has files to open up first */
 
     CopyStr(dest, T(strCopyDest), sizeof dest);
     if (!dest[0]) {
@@ -3351,8 +3540,9 @@ static void CopyNow(const char *suffix)
     if (!cpBuf) { AddLog("Copy: not enough memory."); return; }
 
     cpChecked = cpCopied = cpSkipped = cpFailed = cpIcons = cpShut = 0;
-    cpCut = 0;
+    cpCut = cpLimit = 0;
     cpFull = FALSE;
+    if (!cpLast) cpShort = cpMade = 0;
     stopAsked = FALSE;
     runState = 2;
     UpdateButtons();
@@ -3384,10 +3574,23 @@ static void CopyNow(const char *suffix)
     if (cpFailed) { AppendStr(line, ", ", sizeof line); AppendNum(line, cpFailed, sizeof line); AppendStr(line, " failed", sizeof line); }
     AddLog(line);
     SetStatus(line);
+    more = (cpShut && !cpLast && !stopAsked && !cpFull) ? TRUE : FALSE;
+    if (!more && cpMade) {
+        line[0] = 0;
+        AppendNum(line, cpMade, sizeof line);
+        AppendStr(line, " icon(s) made, so that the Workbench shows WHDLoad and its drawers", sizeof line);
+        AddLog(line);
+    }
+    if (!more && cpShort) {
+        line[0] = 0;
+        AppendNum(line, cpShort, sizeof line);
+        AppendStr(line, " name(s) shortened for this drive; they are listed in " N_COPYLOG, sizeof line);
+        AddLog(line);
+    }
     if (cpSkipped || cpFailed) AddLog("What was left out is listed in " N_COPYLOG);
     runState = 0;
     UpdateButtons();
-    if (cpShut && !cpLast && !stopAsked && !cpFull) {
+    if (more) {
         /* The A314 opens a file for writing even to read it, so one that is
            write-protected on the Pi can't be read here. The Pi can mend that. */
         CopyStr(line, "The Pi keeps ", sizeof line);
@@ -4934,7 +5137,10 @@ static void NamesLine(const char *line)
 {
     static const char is[] = "filename size is now ";
     const char *p = strstr(line, is);
-    if (p) Digits(p + sizeof is - 1, &namesNow);
+    if (p && Digits(p + sizeof is - 1, &namesNow) && namesNow > 20) {
+        limitIs = (int)namesNow - 1;                     /* a copy can go by that */
+        CopyStr(limitDrive, namesDrive, sizeof limitDrive);
+    }
     if (strstr(line, "not supported")) namesNo = TRUE;
 }
 
@@ -5156,6 +5362,9 @@ static const char *const helpText[] = {
     "A314. The Pi is asked to change that, and they follow by",
     "themselves. If anything, an icon too, can't be copied, a",
     "window says so at the end.",
+    "WHDLoad and its drawers get icons, if they have none.",
+    "A name too long for the drive is made shorter before the",
+    "dot: .info and .lha stay.",
     "",
     "\1Long names",
     "Some games have file names of more than 31 characters. A",
@@ -5982,6 +6191,7 @@ int main(int argc, char **argv)
         FreeChild();
         FreeLog();
         if (AslBase) CloseLibrary(AslBase);
+        if (IconBase) CloseLibrary(IconBase);
         if (ownDir) { CurrentDir(oldDir); UnLock(ownDir); }
     }
     if (GfxBase) CloseLibrary((struct Library *)GfxBase);

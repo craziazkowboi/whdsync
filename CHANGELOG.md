@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.9.7 - 2026-12-26
+
+### Added
+- **Icons for `WHDLoad` and the drawers in it** (`Games`, `Demos`, `A` to `Z`
+  and so on), made during the copy to the Amiga: the archives only have icons
+  for the games. It is the Workbench's own icon for a new drawer, or a built-in
+  one on 1.3. Icons that are there already are left alone.
+
+### Changed
+- **A name that is too long for the Amiga's drive keeps its ending.** The part
+  before the last dot is shortened, and `.info`, `.lha` and the like stay, where
+  0.9.6 skipped such a file. A game's drawer is shortened the same way as its
+  icon, and names that begin alike stay different. Drawers that an older version
+  copied with the end cut off are not renamed; they can be deleted.
+
 ## 0.9.6 - 2026-12-26
 
 ### Fixed

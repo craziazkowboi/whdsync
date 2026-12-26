@@ -16,7 +16,7 @@ downloads/            →  extract  →  artwork  →  sort  →  build/retro_ag
 - **On a Mac or a Linux computer** (a Raspberry Pi, a Pi Zero 2 W included), you run it from a terminal, and copy the finished collection to your Amiga.
 - **Safe by design.** It never deletes a collection until its replacement is ready, never overwrites artwork you changed yourself, and stops rather than guessing.
 - **Looks after itself.** A tool that is missing is installed before a run needs it, and a run nobody is watching never stops to wait for an answer.
-- **Tested.** 1005 automated tests plus 256 option checks, run offline on every change. GitHub Actions runs them on Ubuntu and on macOS (bash 3.2), with ShellCheck.
+- **Tested.** 1008 automated tests plus 256 option checks, run offline on every change. GitHub Actions runs them on Ubuntu and on macOS (bash 3.2), with ShellCheck.
 
 ---
 
@@ -210,6 +210,10 @@ pi python3 a314_run.py --stop
 **Copying to the Amiga.** Tick **Copy after a build** and pick the drawer once at **Copy into** — your games drive or drawer; `WHDLoad/`, `HD_Loaders/` and `JST/` are made inside it. After a build that worked, the window copies either **the latest new games only** (the dated folder the run made, which is quick) or **everything new or changed** in the collection. A file is only copied when the Amiga has no copy or an older one, it is written under a temporary name and renamed once complete, and its date, protection bits and comment are carried across. **Copy now** does the same without a run; **Stop** ends a copy part-way.
 
 **Everything comes along, icons included.** The A314 can't open a file that is write-protected on the Pi, not even to read it, and some archives hold such files, `.info` icons among them. Every run that builds now takes that protection off, and when a copy still meets some, the window has the Pi do it and then copies them as well. If a file can't be copied for any other reason (a full drive, a name that is too long for it), a window at the end says how many, how many of them are icons, and why; each one is listed on the Output page and in `A314RetroplayGUI_copylog.txt`.
+
+**Icons for the drawers.** The archives have an icon for each game, but not for `WHDLoad` and the drawers whdsync sorts the games into (`Games`, `Demos`, `A` to `Z` and so on), so the Workbench would not show those. The copy gives each of them the icon your Workbench gives a new drawer (on 1.3, a simple built-in one). An icon that is there already, one of your own for instance, is left alone. **Copy now** adds them to a collection you copied before, too.
+
+**Names that are too long for the drive.** An ordinary FFS drive keeps 30 characters of a name, a PFS3 drive 31 until [`setfnsize`](#long-names) allows more. The copy finds out how many it is, and shortens a longer name *before* its last dot, so that the ending stays: `AVeryLongGameNameWithoutAnySpaces.info` becomes `AVeryLongGameNameWithou_W6.info`. The two characters at the end keep names that begin alike apart. A game's drawer gets the same short name as its icon, because the Workbench needs the two to match. Shortened names are listed in the same file.
 
 **Folders to copy** says which folders inside `WHDLoad/` come along. Untick **Languages**, **AGA**, **CD32** or **CDTV** on the Build page; the Copy page has **NTSC**, **MT32**, **Games**, **Demos** and **Magazines** as well. AGA games among the languages go the same way as the others. The choice is only about copying: the collection on the Pi stays complete, and what was copied before is not deleted. `HD_Loaders/` and `JST/` are always copied.
 
@@ -534,7 +538,7 @@ or run the script yourself without `--apply`: `python3 amiga_names.py build/retr
 Once a day, a run will tell you if a newer release exists:
 
 ```
- A newer release is available: 1.0   (you are running 0.9.6)
+ A newer release is available: 1.0   (you are running 0.9.7)
  Nothing has been downloaded - have a look and decide yourself:
    https://github.com/craziazkowboi/whdsync/releases
 ```
@@ -851,7 +855,7 @@ takes the same lock a build does, so they cannot clash with a nightly run.
 ## For developers
 
 ```bash
-tests/run_tests.sh                    # 1005 tests, no network needed
+tests/run_tests.sh                    # 1008 tests, no network needed
 tests/option_matrix.sh                # 256 runs: every option of every script
 MATRIX_SECTIONS="1 2" tests/option_matrix.sh    # just some sections
 ```

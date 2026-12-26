@@ -73,6 +73,12 @@ LONG ExNext(BPTR l, struct FileInfoBlock *f) { const char *top = ((struct NamedL
     f->fib_DiskKey = i; snprintf(p, sizeof p, "%s%s%s", top, top[strlen(top) - 1] == ':' ? "" : "/", e->d_name); fillFib(f, p); closedir(d); return 1; }
   ioErr = e ? 218 : ERROR_NO_MORE_ENTRIES; closedir(d); return 0; }
 BPTR CreateDir(STRPTR n) { char p[512]; mapname((char *)n, p); return mkdir(p, 0755) == 0 ? lockOn((char *)n) : 0; }
+/* icon.library */
+static int iconsPut = 0; static struct DiskObject anIcon;
+struct DiskObject *GetDefDiskObject(LONG t) { return t == WBDRAWER ? &anIcon : NULL; }
+void FreeDiskObject(struct DiskObject *d) { }
+LONG PutDiskObject(STRPTR n, struct DiskObject *d) { char p[600], q[600]; FILE *f; sprintf(q, "%s.info", (char *)n); mapname(q, p);
+  if (d->do_CurrentX != NO_ICON_POSITION || !(f = fopen(p, "w"))) return 0; fputs("default drawer", f); fclose(f); iconsPut++; return 1; }
 LONG SetProtection(STRPTR n, LONG p) { return 1; } LONG IoErr(void) { return ioErr; }
 LONG SetFileDate(STRPTR n, struct DateStamp *d) { return 1; } LONG SetComment(STRPTR n, STRPTR c) { return 1; }
 struct MsgPort *DeviceProc(STRPTR n) { return NULL; }
@@ -92,7 +98,7 @@ static struct Message *inbox[16]; static int nIn = 0, atIn = 0; static struct Do
 struct Message *GetMsg(struct MsgPort *p) { return (to ? to : cur) && p == (to ? to : cur)->port && atIn < nIn ? inbox[atIn++] : NULL; }
 void PutMsg(struct MsgPort *p, struct Message *m) { answered = (struct DosPacket *)m->mn_Node.ln_Name; }
 void ReplyMsg(struct Message *m) {} struct Message *WaitPort(struct MsgPort *p) { return NULL; }
-struct Library *OpenLibrary(STRPTR n, ULONG v) { return NULL; } void CloseLibrary(struct Library *l) {}
+struct Library *OpenLibrary(STRPTR n, ULONG v) { static struct Library icon; return !strcmp((char *)n, "icon.library") ? &icon : NULL; } void CloseLibrary(struct Library *l) {}
 BYTE OpenDevice(STRPTR n, ULONG u, struct IORequest *r, ULONG f) { return 1; } void CloseDevice(struct IORequest *r) {}
 void SendIO(struct IORequest *r) {} struct IORequest *CheckIO(struct IORequest *r) { return NULL; }
 BYTE WaitIO(struct IORequest *r) { return 0; } void AbortIO(struct IORequest *r) {}
@@ -429,27 +435,43 @@ int main(int argc, char **argv) {
     /* PI0:build/retro_rtg was made by the test: a few games, one of them with a
        read-only icon, a read-only file and names longer than 31 characters */
 #define RUN_COPY(to) (put(strCopyDest, to), askText = NULL, askUnseen = 1, ioErr = 0, DoCopy("rtg"))
-#define SAME(to, what) (system("cd PI0:build/retro_rtg && find . " what " | sort > ../../want; cd ../../" to " && find . " what " | sort > ../have; cd .. && cmp -s want have") == 0)
+#define SAME(to) (system("cd PI0:build/retro_rtg && find . -type f | while read f; do cmp -s \"$f\" \"../../" to "/$f\" || exit 1; done") == 0)
+#define EXTRA(to) (system("cd " to " && find . -type f | sort > ../have; cd ../PI0:build/retro_rtg && find . -type f | sort > ../../want"), system("test \"$(comm -13 want have | tr '\\n' ' ')\" = './WHDLoad.info ./WHDLoad/Demos.info ./WHDLoad/Demos/L.info ./WHDLoad/Games.info ./WHDLoad/Games/A.info ./WHDLoad/Games/B.info ./WHDLoad/Games/L.info '") == 0)
+#define THERE(f) (access(f, F_OK) == 0)
     drive("Work"); drive("Short"); put(strBuild, "PI0:build"); SetV(cyCopyMode, 1); for (i = 0; i < N_DIRS; i++) SetV(chkDir[i], 1);
     RUN_COPY("Work:G");
     check("files the Pi keeps write-protected: the Pi is asked to open them up", runState == 1 && cur && strstr(cur->cmd, "start.sh --make-copyable") && said("keeps 3 file(s) write-protected") && !askText);
     check("...all the others are there", access("Work:G/WHDLoad/Games/A/Alpha/game.slave", F_OK) == 0 && access("Work:G/WHDLoad/Games/A/Alpha.info", F_OK) != 0);
     system("chmod -R u+rwX PI0:build"); out("3 file(s) and folder(s) opened up.\r\n@@whdsync-exit=0\r\n"); over();
-    check("...then they are copied, by themselves: nothing is missing, icons included", runState == 0 && cpCopied == 3 && !cpFailed && !askText && SAME("Work:G", ""));
-    check("...with what is in them", system("diff -r PI0:build/retro_rtg Work:G") == 0);
+    check("...then they are copied, by themselves: nothing is missing, icons included", runState == 0 && cpCopied == 3 && !cpFailed && !askText && SAME("Work:G"));
+    check("WHDLoad and the drawers in it have an icon, and nothing else is there that was not on the Pi", EXTRA("Work:G") && cpMade == 7 && said("7 icon(s) made"));
+    check("...the icon this Workbench gives a new drawer", iconsPut == 7 && system("grep -q 'default drawer' Work:G/WHDLoad/Games/A.info") == 0);
+    v36 = FALSE; { struct Library *was = IconBase; IconBase = NULL; MakeIcon("Work:Old"); IconBase = was; } v36 = TRUE;
+    check("...and on 1.3, which has none to give, a built-in one", iconsPut == 7 && system("test $(wc -c < Work:Old.info) -eq 370 && rm Work:Old.info") == 0);
     RUN_COPY("Work:G"); check("again: nothing to do", cpCopied == 0 && cpChecked > 5 && UpToDate() == cpChecked && !askText);
     system("rm Work:G/WHDLoad/Games/A/Alpha.info; : > Work:G/WHDLoad/Games/B/Beta.info; touch Work:G/WHDLoad/Games/B/Beta.info");
-    RUN_COPY("Work:G"); check("an icon that was deleted, and one that is empty: both come again", cpCopied == 2 && system("diff -r PI0:build/retro_rtg Work:G") == 0);
+    RUN_COPY("Work:G"); check("an icon that was deleted, and one that is empty: both come again", cpCopied == 2 && SAME("Work:G"));
     system("chmod a-w 'PI0:build/retro_rtg/WHDLoad/Games/A/Alpha.info'"); system("rm Work:G/WHDLoad/Games/A/Alpha.info");
     RUN_COPY("Work:G"); out("sudo chown\r\n@@whdsync-exit=4\r\n"); over();
     check("the Pi can't open it either: a window says so, and that it is an icon", runState == 0 && ask("1 file(s)") && ask("1 of them icons (.info)") && ask("would not open") && cpFailed == 1);
     check("...once, not for ever", started == 2);
     system("chmod -R u+rwX PI0:build");
-    RUN_COPY("Short:G"); check("a drive that cuts names off: the icon that got its drawer's name is not passed over in silence", runState == 0 && cpCut == 31 && ask("after 31 characters") && ask("icons (.info)") && ask("Check name length"));
-    check("...and the short names are all there", access("Short:G/WHDLoad/Games/A/Alpha.info", F_OK) == 0);
-    i = (int)cpSkipped; RUN_COPY("Short:G"); check("...the next copy says the same", cpSkipped == i && cpCopied == 0 && UpToDate() == cpChecked - i);
+    RUN_COPY("Short:G");
+    check("a drive that keeps 31 characters: everything is copied, nothing is lost", runState == 0 && cpLimit == 31 && !cpSkipped && !cpFailed && !askText && cpShort == 6 && said("6 name(s) shortened"));
+    check("...a long name is shortened before the dot: .info and .lha are still there", system("ls Short:G/WHDLoad/Demos/L | grep -q '^AVeryLongGameNameWithou_[0-9A-Z][0-9A-Z]\\.info$' && ls Short:G/HD_Loaders | grep -q '^ToolsForTheHardDiskAndMo_[0-9A-Z][0-9A-Z]\\.lha$'") == 0);
+    check("...a game's drawer still has the name of its icon, also one that just fits by itself", system("for i in Short:G/WHDLoad/*/L/*.info; do test -d \"${i%.info}\" || exit 1; done; test $(ls -d Short:G/WHDLoad/*/L/*.info | wc -l) -eq 2") == 0);
+    check("...two names that begin alike stay two", system("test $(ls Short:G/HD_Loaders | grep -c '^ToolsForTheHardDisk.*lha$') -eq 2 && cat Short:G/HD_Loaders/Tools*.lha | sort | uniq | wc -l | grep -q 2") == 0);
+    check("...a drawer inside a game keeps a name that fits, and no test file is left", THERE("Short:G/WHDLoad/Games/A/Alpha/ADrawerWithTwentyEightChars_") && system("find Short: Short:G | grep -q whdsync_tries") != 0);
+    RUN_COPY("Short:G"); check("...and the next copy finds it all there", cpCopied == 0 && cpShort == 0 && cpMade == 0 && UpToDate() == cpChecked);
+    system("echo mine > Short:G/WHDLoad/Games.info"); RUN_COPY("Short:G"); check("an icon of your own is left alone", system("grep -q mine Short:G/WHDLoad/Games.info") == 0);
+    strcpy(namesDrive, "Work:"); NamesLine("maximum filename size is now 32"); cpLimit = 0; put(strCopyDest, "Work:G");
+    { char fit[108]; check("what setfnsize said is gone by: no long name is tried on a PFS3 drive", FitName("AVeryLongGameNameWithoutAnySpaces.info", FALSE, FALSE, fit, sizeof fit) && cpLimit == 31 && strlen(fit) == 31 && !strcmp(fit + 26, ".info"));
+      NamesLine("maximum filename size is now 107"); cpLimit = 0; check("...and with 107 nothing is shortened", !FitName("AVeryLongGameNameWithoutAnySpaces.info", FALSE, FALSE, fit, sizeof fit) && cpLimit == 106); limitIs = 0; }
+    system("echo own > PI0:build/retro_rtg/WHDLoad/Games.info; mkdir Work:I"); RUN_COPY("Work:I");
+    check("an icon the Pi has for one of these drawers is used, and those in it still get theirs", cpMade == 6 && system("grep -q own Work:I/WHDLoad/Games.info") == 0 && THERE("Work:I/WHDLoad/Games/A.info") && !THERE("Work:I/WHDLoad/Games/A/Alpha/data.info"));
+    system("rm PI0:build/retro_rtg/WHDLoad/Games.info");
     system("mkdir -p Work:F"); room = 40; RUN_COPY("Work:F"); check("a full drive: it stops there and says so", cpFull && ask("The drive is full") && cpFailed == 1 && runState == 0); room = -1;
-    RUN_COPY("Work:F"); check("...with room made, it goes on where it was", !askText && SAME("Work:F", "") && cpFull == FALSE);
+    RUN_COPY("Work:F"); check("...with room made, it goes on where it was", !askText && SAME("Work:F") && EXTRA("Work:F") && cpFull == FALSE);
     system("mkdir -p Work:H"); breakIn = "Games/A/Alpha"; RUN_COPY("Work:H"); check("a drawer that can't be read to its end is reported", cpFailed == 1 && ask("could not be copied") && said("COULD NOT READ ALL OF")); breakIn = NULL;
   } else if (!strcmp(scenario, "entries")) {
     /* the ways to mount, in order */

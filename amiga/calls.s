@@ -301,6 +301,16 @@ FreeAslRequest:			| asl.library, -54
 	movem.l (%sp)+,%a6
 	rts
 
+	.globl FreeDiskObject
+FreeDiskObject:			| icon.library, -90
+	movem.l %a6,-(%sp)
+	move.l 8(%sp),%a0
+	move.l IconBase,%a6
+	jsr -90(%a6)
+	move.l %d0,%a0
+	movem.l (%sp)+,%a6
+	rts
+
 	.globl FreeMem
 FreeMem:			| exec.library, -210
 	movem.l %a6,-(%sp)
@@ -329,6 +339,16 @@ FreeSignal:			| exec.library, -336
 	move.l 8(%sp),%d0
 	move.l SysBase,%a6
 	jsr -336(%a6)
+	move.l %d0,%a0
+	movem.l (%sp)+,%a6
+	rts
+
+	.globl GetDefDiskObject
+GetDefDiskObject:			| icon.library, -120
+	movem.l %a6,-(%sp)
+	move.l 8(%sp),%d0
+	move.l IconBase,%a6
+	jsr -120(%a6)
 	move.l %d0,%a0
 	movem.l (%sp)+,%a6
 	rts
@@ -489,6 +509,17 @@ Permit:			| exec.library, -138
 	movem.l %a6,-(%sp)
 	move.l SysBase,%a6
 	jsr -138(%a6)
+	move.l %d0,%a0
+	movem.l (%sp)+,%a6
+	rts
+
+	.globl PutDiskObject
+PutDiskObject:			| icon.library, -84
+	movem.l %a6,-(%sp)
+	move.l 8(%sp),%a0
+	move.l 12(%sp),%a1
+	move.l IconBase,%a6
+	jsr -84(%a6)
 	move.l %d0,%a0
 	movem.l (%sp)+,%a6
 	rts
