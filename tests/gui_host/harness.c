@@ -9,6 +9,7 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <dirent.h>
+#include <utime.h>
 #include <unistd.h>
 #define timeval amiga_timeval      /* the system has one of its own */
 #define main gui_main
@@ -80,7 +81,8 @@ void FreeDiskObject(struct DiskObject *d) { }
 LONG PutDiskObject(STRPTR n, struct DiskObject *d) { char p[600], q[600]; FILE *f; sprintf(q, "%s.info", (char *)n); mapname(q, p);
   if (d->do_CurrentX != NO_ICON_POSITION || !(f = fopen(p, "w"))) return 0; fputs("default drawer", f); fclose(f); iconsPut++; return 1; }
 LONG SetProtection(STRPTR n, LONG p) { return 1; } LONG IoErr(void) { return ioErr; }
-LONG SetFileDate(STRPTR n, struct DateStamp *d) { return 1; } LONG SetComment(STRPTR n, STRPTR c) { return 1; }
+LONG SetFileDate(STRPTR n, struct DateStamp *d) { char p[512]; struct utimbuf t; mapname((char *)n, p);
+  t.actime = t.modtime = d->ds_Days * 86400L + d->ds_Minute * 60L + d->ds_Tick / 50; return utime(p, &t) == 0; } LONG SetComment(STRPTR n, STRPTR c) { return 1; }
 struct MsgPort *DeviceProc(STRPTR n) { return NULL; }
 static long seconds = 0;      /* the time, as the scenario wants it */
 struct DateStamp *DateStamp(struct DateStamp *d) { memset(d, 0, sizeof *d); d->ds_Minute = seconds / 60; d->ds_Tick = seconds % 60 * 50; return d; }
@@ -473,6 +475,45 @@ int main(int argc, char **argv) {
     system("mkdir -p Work:F"); room = 40; RUN_COPY("Work:F"); check("a full drive: it stops there and says so", cpFull && ask("The drive is full") && cpFailed == 1 && runState == 0); room = -1;
     RUN_COPY("Work:F"); check("...with room made, it goes on where it was", !askText && SAME("Work:F") && EXTRA("Work:F") && cpFull == FALSE);
     system("mkdir -p Work:H"); breakIn = "Games/A/Alpha"; RUN_COPY("Work:H"); check("a drawer that can't be read to its end is reported", cpFailed == 1 && ask("could not be copied") && said("COULD NOT READ ALL OF")); breakIn = NULL;
+  } else if (!strcmp(scenario, "update")) {
+    /* PI0:build/retro_rtg is what the Pi has now, Work:G what this Amiga got of
+       an older build and has played with: see run_tests.sh */
+#define G "Work:G/WHDLoad/Games/"
+#define UPDATE() (askText = NULL, askUnseen = 1, ioErr = 0, DoCopy("rtg"))
+#define IS(f, what) (system("grep -qx '" what "' '" f "'") == 0)
+#define OLD "Work:G/whdsync_removed/WHDLoad/Games/"
+    drive("Work"); put(strBuild, "PI0:build"); put(strCopyDest, "Work:G"); SetV(cyCopyMode, 2); for (i = 0; i < N_DIRS; i++) SetV(chkDir[i], 1);
+    system("cp -a Work:G Work:Before");
+    breakIn = "Games/A/Alpha"; UPDATE();
+    check("a game the Pi can't show all of: nothing is removed from it", THERE(G "A/Alpha/oldfile") && cpRemoved == 0 && THERE(G "A/Alpha/highs")); breakIn = NULL;
+    system("rm -rf Work:G && cp -a Work:Before Work:G"); UPDATE(); system("cp -a Work:G Work:Good");
+    { int bad = 0, marks = 0, k; for (k = 0; k < 50; k++) { system("rm -rf Work:G && cp -a Work:Before Work:G"); room = k; UPDATE(); room = -1;
+        marks += THERE(G "A/Alpha/A314GUI.updating"); UPDATE(); if (system("diff -r Work:Good Work:G >/dev/null") != 0) bad++; }
+      check("broken off by a full drive after 0, 1, 2 ... 49 bytes, then done again: always the same as in one go", bad == 0 && marks > 5); }
+    check("a newer version: its changed and new files are copied", runState == 0 && !askText && IS(G "A/Alpha/Alpha.slave", "slave v2") && IS(G "A/Alpha/newfile", "new"));
+    check("...what is not in it any more is removed, drawers too", !THERE(G "A/Alpha/oldfile") && !THERE(G "A/Alpha/olddir/x") && !THERE(G "A/Alpha/gone") && !THERE(G "A/Alpha/AlphaOld.slave"));
+    check("...to a drawer of its own, but never a slave", IS(OLD "A/Alpha/oldfile", "old") && IS(OLD "A/Alpha/gone/deep/y", "y") && system("find Work:G/whdsync_removed -name '*.slave' | grep -q .") != 0);
+    check("...saved games and scores stay, also after the stop", IS(G "A/Alpha/highs", "my score") && IS(G "A/Alpha/olddir/save1", "my save") && IS(G "A/Alpha/disk.1", "played disk") && cpKept == 2);
+    check("...so do iGame's own files", THERE(G "A/Alpha/igame.data"));
+    check("...a file that the new version has an older one of is replaced", IS(G "A/Alpha/level1", "level v2"));
+    check("...and no mark is left behind", system("find Work:G | grep -q A314GUI") != 0);
+    check("a game that is the same: nothing is touched, not even a file that is not the archive's", IS(G "B/Beta/mynotes", "notes") && IS(G "B/Beta/b.slave", "b"));
+    check("new artwork alone: copied, and nothing is removed", IS(G "A/Delta/iGame.iff", "art v2") && THERE(G "A/Delta/extra"));
+    check("games this Amiga does not have are not copied, nor their icons and drawers", !THERE(G "C") && !THERE(G "C.info") && !THERE(G "A/Gamma") && !THERE(G "A/Gamma.info") && !THERE("Work:G/WHDLoad/Demos") && !THERE("Work:G/HD_Loaders"));
+    check("a game that is only on this Amiga stays", IS(G "A/Mine/m.slave", "mine"));
+    check("it says what it did", said("games looked") || said("of the 3 game(s) and demo(s) on this Amiga updated") );
+    UPDATE(); check("again: nothing to do", cpCopied == 0 && cpRemoved == 0 && cpUpdated == 0 && cpGames == 3 && IS(G "A/Alpha/highs", "my score"));
+    system("rm -rf Work:G && cp -a Work:Before Work:G; chmod a-w PI0:build/retro_rtg/WHDLoad/Games/A/Alpha/Alpha.slave"); UPDATE();
+    check("a file the Pi keeps shut: the Pi is asked first", runState == 1 && copyAgain && IS(G "A/Alpha/Alpha.slave", "slave v1"));
+    system("chmod u+w PI0:build/retro_rtg/WHDLoad/Games/A/Alpha/Alpha.slave"); out("@@whdsync-exit=0\r\n"); over();
+    check("...then it is finished, with the saves still there", IS(G "A/Alpha/Alpha.slave", "slave v2") && IS(G "A/Alpha/highs", "my score") && IS(G "A/Alpha/olddir/save1", "my save") && cpUpdated == 2 && cpGames == 3 && system("find Work:G | grep -q A314GUI") != 0);
+    system("rm -rf Work:G && cp -a Work:Before Work:G"); SetV(cyRemoved, 1); UPDATE();
+    check("\"Delete them\": deleted, and no drawer is made", !THERE(G "A/Alpha/oldfile") && !THERE("Work:G/whdsync_removed") && IS(G "A/Alpha/highs", "my score"));
+    system("rm -rf Work:G && cp -a Work:Before Work:G"); SetV(cyCopyMode, 1); UPDATE();
+    check("a full copy brings everything, and removes nothing", THERE(G "C/Zeta/z.slave") && THERE(G "A/Gamma.info") && THERE(G "A/Alpha/oldfile") && IS(G "A/Alpha/Alpha.slave", "slave v2") && cpRemoved == 0);
+    SetV(cyCopyMode, 2); system("mkdir -p Work:Empty"); put(strCopyDest, "Work:Empty"); UPDATE(); check("nothing there yet: it says to make a full copy first", cpCopied == 0 && said("Full copy"));
+    { FILE *f = fopen("PI0:whdsync/.all.lock.info", "w"); fclose(f); } CopyStr(prefBase, "PI0:whdsync", sizeof prefBase); askUnseen = 0; put(strCopyDest, "Work:G"); askText = NULL; DoCopy("rtg");
+    check("while the Pi is building, it asks first", ask("building at this moment") && runState == 0);
   } else if (!strcmp(scenario, "entries")) {
     /* the ways to mount, in order */
     info.di_DevInfo = 0; drive("SYS"); drive("DEVS"); drive("L"); drive("RAM");

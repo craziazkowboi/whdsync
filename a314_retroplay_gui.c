@@ -109,8 +109,8 @@ void FreeDiskObject(struct DiskObject *icon);
 
 #include <string.h>
 
-#define APP_RELEASE  "0.9.7"
-const char versionTag[] = "$VER: A314RetroplayGUI 0.9.7 (26.12.2026)";
+#define APP_RELEASE  "0.9.8"
+const char versionTag[] = "$VER: A314RetroplayGUI 0.9.8 (26.12.2026)";
 
 /* Room for the ASL requester and a deep drawer walk. SAS/C and libnix read
    this; the icon asks for the same from Workbench. */
@@ -499,7 +499,9 @@ static const char *const dirHelp[N_DIRS] = {
     "Copy WHDLoad/Demos.",
     "Copy WHDLoad/Magazines." };
 static const char *const copyModeEntries[] = { "The latest new games only",
-                                               "Everything new or changed", NULL };
+                                               "Full copy: the whole collection",
+                                               "Update only what I already have", NULL };
+static const char *const removedEntries[] = { "Move them to whdsync_removed", "Delete them", NULL };
 
 /* One-off options on the Task page: which tasks each applies to. */
 enum { O_SKIPUPDATE, O_CLEAN, O_FORCE, O_REFRESH, O_ONLYMISSING, O_NONAMES,
@@ -729,7 +731,7 @@ static int nwid = 0;
 static struct Widget *rdTask, *cyVariant, *strOther, *cyFsSetting, *cyFs, *cyDetox, *cyArt, *cyDemoArt;
 static struct Widget *slJobs, *strDest, *chkOpt[O_COUNT];
 static struct Widget *rdSimple, *txSimpleCmd, *txTaskCmd, *txRunCmd, *txConf;
-static struct Widget *strPiCmd, *strDrive, *strPiHome, *strPiScripts, *strBase, *strBuild, *cyCopyVariant, *cyCopyMode;
+static struct Widget *strPiCmd, *strDrive, *strPiHome, *strPiScripts, *strBase, *strBuild, *cyCopyVariant, *cyCopyMode, *cyRemoved;
 static struct Widget *chkCopyAfter, *strCopyDest, *chkDir[N_DIRS];
 static struct Widget *btStart, *btStop, *btCopy, *btStatus, *btServer, *btSave;
 static struct Widget *vwOut, *vwHelp, *pnServer;
@@ -2620,7 +2622,7 @@ static char prefPiScripts[PATH_SIZE] = "whdsync";
 static char prefBase[PATH_SIZE]    = "PROGDIR:";
 static char prefBuild[PATH_SIZE]   = "";
 static char prefCopyDest[PATH_SIZE] = "";
-static long prefMode = 0, prefSimple = 0, prefCopyAfter = 0, prefCopyMode = 0, prefCopyVariant = 0;
+static long prefMode = 0, prefSimple = 0, prefCopyAfter = 0, prefCopyMode = 0, prefCopyVariant = 0, prefRemoved = 0;
 static BOOL prefsFound = FALSE;
 
 static char prefCopySkip[80] = "";            /* folders not to copy */
@@ -2678,7 +2680,8 @@ static void LoadPrefs(void)
             if (!strcmp(line, "MODE")) prefMode = v ? 1 : 0;
             else if (!strcmp(line, "SIMPLE")) prefSimple = (v >= 0 && v <= 3) ? v : 0;
             else if (!strcmp(line, "COPY_AFTER")) prefCopyAfter = v ? 1 : 0;
-            else if (!strcmp(line, "COPY_MODE")) prefCopyMode = v ? 1 : 0;
+            else if (!strcmp(line, "COPY_MODE")) prefCopyMode = (v >= 0 && v <= 2) ? v : 0;
+            else if (!strcmp(line, "COPY_REMOVED")) prefRemoved = v ? 1 : 0;
             else if (!strcmp(line, "COPY_VARIANT")) prefCopyVariant = (v >= 0 && v <= 4) ? v : 0;
         }
     }
@@ -2740,6 +2743,7 @@ static BOOL SavePrefs(void)
     ok = PutPrefNum(fh, "SIMPLE", V(rdSimple)) && ok;
     ok = PutPrefNum(fh, "COPY_AFTER", V(chkCopyAfter)) && ok;
     ok = PutPrefNum(fh, "COPY_MODE", V(cyCopyMode)) && ok;
+    ok = PutPrefNum(fh, "COPY_REMOVED", V(cyRemoved)) && ok;
     ok = PutPrefNum(fh, "COPY_VARIANT", V(cyCopyVariant)) && ok;
     if (!CloseOK(fh)) ok = FALSE;
     return ok;
@@ -2984,6 +2988,15 @@ static int cpCut;                 /* this drive cuts names off after so many cha
 static BOOL cpFull;               /* the drive is full */
 static int cpLimit;               /* how many characters of a name this drive keeps; 0 not known yet */
 static long cpShort, cpMade;      /* names shortened, and icons made for drawers */
+/* "Update only what I already have": see update.c */
+static BOOL updating = FALSE;
+static long cpGames, cpUpdated, cpRemoved, cpKept;
+static BOOL gameNew = FALSE;      /* the game being copied is a newer version */
+static BOOL gameDated = FALSE;
+static struct DateStamp gameOld;  /* the newest file of the old one */
+static char copyTop[PATH_SIZE];   /* "Copy into" */
+static BOOL LookAtGame(const char *from, const char *to);
+static void GameDone(void);
 static int limitIs = 0;           /* what setfnsize said about that, */
 static char limitDrive[64];       /* and for which drive */
 static BOOL DestDrive(char *out, int size);
@@ -3021,11 +3034,12 @@ static BOOL HasIllegalChars(const char *name)
     return FALSE;
 }
 
+/* By more than two seconds: some file systems keep no more than that of a date */
 static BOOL IsNewer(const struct DateStamp *a, const struct DateStamp *b)
 {
-    if (a->ds_Days != b->ds_Days) return a->ds_Days > b->ds_Days ? TRUE : FALSE;
-    if (a->ds_Minute != b->ds_Minute) return a->ds_Minute > b->ds_Minute ? TRUE : FALSE;
-    return a->ds_Tick > b->ds_Tick ? TRUE : FALSE;
+    LONG days = a->ds_Days - b->ds_Days;
+    if (days > 1 || days < -1) return days > 0 ? TRUE : FALSE;
+    return (days * 1440 + a->ds_Minute - b->ds_Minute) * 3000 + a->ds_Tick - b->ds_Tick > 100 ? TRUE : FALSE;
 }
 
 /* How far a copy is, told by the drawers named by one letter (WHDLoad/Games/A):
@@ -3037,7 +3051,7 @@ static void Pump(void)
 {
     static char line[LINE_SIZE];
     if ((cpChecked & 7) == 0) {
-        CopyStr(line, "Copying to this Amiga: ", sizeof line);
+        CopyStr(line, updating ? "Updating this Amiga: " : "Copying to this Amiga: ", sizeof line);
         AppendNum(line, cpCopied, sizeof line);
         AppendStr(line, " done, ", sizeof line);
         AppendNum(line, cpChecked, sizeof line);
@@ -3285,7 +3299,10 @@ static void CopyIfNewer(const char *src, const char *dst, const char *dstDir,
         need = FALSE;
         NotCopied(FALSE, "SKIPPED (there is a drawer with its name): ", src);
     } else if (kind == 1)
-        need = (IsNewer(&srcFib->fib_Date, &fib->fib_Date) || (fib->fib_Size == 0 && srcFib->fib_Size > 0)) ? TRUE : FALSE;
+        need = (IsNewer(&srcFib->fib_Date, &fib->fib_Date) || (fib->fib_Size == 0 && srcFib->fib_Size > 0)
+                /* a new version can have an older file than the last one had */
+                || (gameNew && !IsNewer(&fib->fib_Date, &gameOld)
+                    && (IsNewer(&fib->fib_Date, &srcFib->fib_Date) || fib->fib_Size != srcFib->fib_Size))) ? TRUE : FALSE;
     if (need) switch (CopyOneFile(src, dst, dstDir, srcFib)) {
         case COPY_OK:
             /* no drive cuts a shorter one, and looking takes time */
@@ -3344,6 +3361,7 @@ struct Level {
     int srcLen, dstLen;
     BOOL shelf;                     /* it holds drawers of games, not a game itself */
     BOOL icons;                     /* it is WHDLoad, or in it */
+    BOOL game;                      /* GameDone() when it is finished */
 };
 
 static BOOL OpenLevel(struct Level *l, const char *src, BOOL counting)
@@ -3369,7 +3387,7 @@ static void CopyTree(const char *srcTop, const char *dstTop, BOOL counting)
     if (skip && srcTop[skip - 1] != ':' && srcTop[skip - 1] != '/') skip++;
     if (OpenLevel(&lev[0], src, counting)) d = 1;
     lev[0].shelf = TRUE;
-    lev[0].icons = FALSE;
+    lev[0].icons = lev[0].game = FALSE;
     while (d > 0) {
         struct Level *l = &lev[d - 1];
         const char *name = (const char *)l->fib->fib_FileName;
@@ -3380,6 +3398,7 @@ static void CopyTree(const char *srcTop, const char *dstTop, BOOL counting)
             if (err && err != ERROR_NO_MORE_ENTRIES && !counting) NotCopied(TRUE, "COULD NOT READ ALL OF: ", src);
             UnLock(l->lock);
             FreeFib(l->fib);
+            if (l->game) GameDone();
             if (--d > 0) { src[lev[d].srcLen] = 0; dst[lev[d].dstLen] = 0; }
             if (d <= unitAt) unitAt = 0;
             continue;
@@ -3390,6 +3409,7 @@ static void CopyTree(const char *srcTop, const char *dstTop, BOOL counting)
             BOOL unit = IsUnit(name);
             if (l->fib->fib_DirEntryType <= 0 || d >= 7) continue;
             if (!JoinPath(src, name, from, sizeof from) || LeftOut(from + skip)) continue;
+            if (updating && (!JoinPath(dst, name, to, sizeof to) || !IsDrawer(to))) continue;
             if (unit) { cpUnits++; continue; }
             HandleEvents(FALSE);
         }
@@ -3418,6 +3438,21 @@ static void CopyTree(const char *srcTop, const char *dstTop, BOOL counting)
             if (!counting) NotCopied(FALSE, "SKIPPED (a character AmigaDOS can't store): ", from);
             continue;
         }
+        if (updating && !counting) {
+            /* Only what is there already, and the icon of what is there */
+            if (l->fib->fib_DirEntryType > 0) {
+                if (l->shelf && !IsDrawer(to)) continue;
+                if (l->shelf && !shelf && !LookAtGame(from, to)) continue;
+            } else if (l->shelf && !Exists(to)) {
+                int n = (int)strlen(to) - ICON_LEN;
+                BOOL ours;
+                if (n < 1 || !SameName(to + n, ".info")) continue;
+                to[n] = 0;
+                ours = IsDrawer(to);
+                to[n] = '.';
+                if (!ours) continue;
+            }
+        }
         if (l->fib->fib_DirEntryType > 0) {
             if (shorter && !IsDrawer(to)) { cpShort++; CopyLogLine("SHORTENED for this drive, to: ", to); }
             if (d >= MAX_DEPTH) NotCopied(FALSE, "SKIPPED (too many drawers deep): ", from);
@@ -3432,6 +3467,7 @@ static void CopyTree(const char *srcTop, const char *dstTop, BOOL counting)
                 CopyStr(dst, to, sizeof dst);
                 if (!counting && !unitAt && IsUnit(name)) { unitAt = d; cpUnit++; }
                 lev[d].shelf = shelf;
+                lev[d].game = (updating && !counting && l->shelf && !shelf) ? TRUE : FALSE;
                 lev[d].icons = (l->icons || (d == 1 && SameName(name, "WHDLoad"))) ? TRUE : FALSE;
                 if (shelf && lev[d].icons) MakeIcon(dst);
                 d++;
@@ -3517,6 +3553,12 @@ static void CopyNow(const char *suffix)
                        "\"Copy into\" on the page this Amiga copies from.");
         return;
     }
+    /* A game the Pi is just replacing would look as if files had gone from it */
+    BaseFolder(line, sizeof line);
+    if (mode == 2 && !cpLast && JoinPath(line, ".all.lock.info", src, sizeof src) && Exists(src)
+        && Ask("_Go on|_Cancel", "The Pi seems to be building at this moment. An update removes\n"
+                                 "files that are not in the new version of a game, so it is\n"
+                                 "better to wait until the build has finished.") != 1) return;
     if (page != P_OUT) GoPage(P_OUT);
     if (!IsDrawer(dest)) {
         AddLog2("Copy: no such drawer on the Amiga - ", dest);
@@ -3542,12 +3584,15 @@ static void CopyNow(const char *suffix)
     cpChecked = cpCopied = cpSkipped = cpFailed = cpIcons = cpShut = 0;
     cpCut = cpLimit = 0;
     cpFull = FALSE;
-    if (!cpLast) cpShort = cpMade = 0;
+    if (!cpLast) cpShort = cpMade = cpGames = cpUpdated = cpRemoved = cpKept = 0;
+    cpGames = 0;
+    updating = mode == 2 ? TRUE : FALSE;
+    CopyStr(copyTop, dest, sizeof copyTop);
     stopAsked = FALSE;
     runState = 2;
     UpdateButtons();
     AddLog(RULE);
-    AddLog2("Copying from: ", src);
+    AddLog2(updating ? "Updating from: " : "Copying from: ", src);
     AddLog2("        into: ", dest);
     line[0] = 0;
     for (i = 0; i < N_DIRS; i++) if (!V(chkDir[i])) {
@@ -3564,7 +3609,8 @@ static void CopyNow(const char *suffix)
     cpBuf = NULL;
     if (cpLog) { Close(cpLog); cpLog = 0; }
 
-    CopyStr(line, stopAsked ? "Copy stopped: " : "Copy finished: ", sizeof line);
+    CopyStr(line, updating ? (stopAsked ? "Update stopped: " : "Update finished: ")
+                           : stopAsked ? "Copy stopped: " : "Copy finished: ", sizeof line);
     AppendNum(line, cpCopied, sizeof line);
     AppendStr(line, " file(s) copied, ", sizeof line);
     AppendNum(line, UpToDate(), sizeof line);
@@ -3575,6 +3621,24 @@ static void CopyNow(const char *suffix)
     AddLog(line);
     SetStatus(line);
     more = (cpShut && !cpLast && !stopAsked && !cpFull) ? TRUE : FALSE;
+    if (updating && !more) {
+        line[0] = 0;
+        AppendNum(line, cpUpdated, sizeof line);
+        AppendStr(line, " of the ", sizeof line);
+        AppendNum(line, cpGames, sizeof line);
+        AppendStr(line, " game(s) and demo(s) on this Amiga updated, ", sizeof line);
+        AppendNum(line, cpRemoved, sizeof line);
+        AppendStr(line, " old file(s) removed", sizeof line);
+        AddLog(line);
+        if (cpRemoved && V(cyRemoved) == 0) AddLog("What was removed is in the drawer whdsync_removed; delete it when you like.");
+        if (cpKept) {
+            line[0] = 0;
+            AppendNum(line, cpKept, sizeof line);
+            AppendStr(line, " file(s) written on this Amiga, such as saved games, were kept", sizeof line);
+            AddLog(line);
+        }
+        if (!cpGames && !stopAsked) AddLog("None of these games is here yet. Choose \"Full copy\" for the first time.");
+    }
     if (!more && cpMade) {
         line[0] = 0;
         AppendNum(line, cpMade, sizeof line);
@@ -3761,6 +3825,260 @@ static void AppendDuration(char *out, long secs, int size)
     AppendNum(out, secs % 60, size);
 }
 
+/* ================================================================== */
+/* "Update only what I already have"                                   */
+/* Each game that is on this Amiga is compared with the one on the Pi.  */
+/* If the Pi has a newer one, its files are copied, and files that are  */
+/* not in it any more are taken away.                                   */
+/*                                                                      */
+/* A saved game or a high score is not in the archive either, and must  */
+/* stay. The date tells: the copy gives each file the date it has in    */
+/* the archive, so what the old archive left behind is no newer than    */
+/* the newest of its files; what was written while playing is newer.    */
+/* That date is worked out before the first file is replaced, and kept  */
+/* as the date of an empty file in the game's drawer until the game is  */
+/* done, for when a copy is stopped half-way.                           */
+/* ================================================================== */
+#define MARK_NAME     "A314GUI.updating"
+#define REMOVED_NAME  "whdsync_removed"
+#define BUCKETS 64
+
+struct Ent {
+    struct Ent *chain, *next;       /* in its bucket; in the whole list, newest first */
+    LONG alloc, size;
+    struct DateStamp date;
+    BOOL dir, gone;                 /* gone: something was taken out of this drawer */
+    char path[1];                   /* from the game's drawer on, as this Amiga names it */
+};
+struct Side { struct Ent *bucket[BUCKETS], *all; long files; BOOL marked; struct DateStamp mark; };
+static struct Side *sidePi = NULL, *sideHere = NULL;
+static char gameDir[PATH_SIZE];
+static BOOL gameAgain;               /* counted before the Pi opened up its files */
+static long gameFailed, gameShut, gameSkipped, gameCopied, gameRemoved;
+
+static int Bucket(const char *s)
+{
+    unsigned int h = 0;
+    for (; *s; s++) h = h * 31 + (*s >= 'A' && *s <= 'Z' ? *s + 32 : (unsigned char)*s);
+    return (int)(h % BUCKETS);
+}
+
+static struct Ent *FindEnt(struct Side *s, const char *path)
+{
+    struct Ent *e;
+    for (e = s->bucket[Bucket(path)]; e; e = e->chain) if (SameName(e->path, path)) return e;
+    return NULL;
+}
+
+static void FreeSide(struct Side **sp)
+{
+    struct Ent *e, *n;
+    if (!*sp) return;
+    for (e = (*sp)->all; e; e = n) { n = e->next; FreeMem(e, e->alloc); }
+    FreeMem(*sp, sizeof **sp);
+    *sp = NULL;
+}
+
+/* iGame's pictures and notes: whdsync and iGame put those there, not the archive */
+static BOOL IsArt(const char *path)
+{
+    char head[7];
+    CopyStr(head, FilePartOf(path), sizeof head);
+    return SameName(head, "igame.");
+}
+
+/* All that is in a drawer. pi: names are made to fit this Amiga, as the copy
+   does. FALSE when anything at all was not read: then nothing may be removed. */
+static BOOL ScanSide(struct Side **sp, const char *top, BOOL pi)
+{
+    static char at[PATH_SIZE], rel[PATH_SIZE], full[PATH_SIZE], sub[PATH_SIZE], fit[108];
+    struct Level *lev = (struct Level *)AllocMem(MAX_DEPTH * sizeof *lev, MEMF_PUBLIC);
+    struct Side *s = (struct Side *)AllocMem(sizeof *s, MEMF_PUBLIC | MEMF_CLEAR);
+    BOOL ok = (lev && s) ? TRUE : FALSE;
+    int d = 0;
+    *sp = s;
+    CopyStr(at, top, sizeof at);
+    rel[0] = 0;
+    if (ok && OpenLevel(&lev[0], at, TRUE)) d = 1; else ok = FALSE;
+    while (d > 0) {
+        struct Level *l = &lev[d - 1];
+        struct FileInfoBlock *fib = l->fib;
+        const char *name = (const char *)fib->fib_FileName;
+        BOOL dir, icon = FALSE;
+        struct Ent *e;
+        LONG size;
+        int b;
+        if (stopAsked) ok = FALSE;
+        if (!ok || !ExNext(l->lock, fib)) {
+            LONG err = ok ? IoErr() : 0;
+            if (err && err != ERROR_NO_MORE_ENTRIES) ok = FALSE;
+            UnLock(l->lock);
+            FreeFib(l->fib);
+            if (--d > 0) { at[lev[d].srcLen] = 0; rel[lev[d].dstLen] = 0; }
+            continue;
+        }
+        Pump();
+        if (!strcmp(name, TEMP_NAME)) continue;
+        if (!strcmp(name, MARK_NAME)) { if (!pi) { s->marked = TRUE; s->mark = fib->fib_Date; } continue; }
+        dir = fib->fib_DirEntryType > 0 ? TRUE : FALSE;
+        if (!JoinPath(at, name, full, sizeof full) || (pi && HasIllegalChars(name))) { ok = FALSE; continue; }
+        CopyStr(fit, name, sizeof fit);
+        if (pi) {
+            if (dir && strlen(name) + ICON_LEN > 30)
+                icon = (CopyStr(sub, full, sizeof sub) && AppendStr(sub, ".info", sizeof sub) && Exists(sub)) ? TRUE : FALSE;
+            FitName(name, dir, icon, fit, sizeof fit);
+        }
+        sub[0] = 0;
+        if (rel[0]) { CopyStr(sub, rel, sizeof sub); if (!AppendStr(sub, "/", sizeof sub)) ok = FALSE; }
+        if (!AppendStr(sub, fit, sizeof sub)) ok = FALSE;
+        size = (LONG)(sizeof *e + strlen(sub));
+        e = ok ? (struct Ent *)AllocMem(size, MEMF_PUBLIC) : NULL;
+        if (!e) { ok = FALSE; continue; }
+        e->alloc = size;
+        e->size = fib->fib_Size;
+        e->date = fib->fib_Date;
+        e->dir = dir;
+        e->gone = FALSE;
+        CopyStr(e->path, sub, (int)strlen(sub) + 1);
+        b = Bucket(sub);
+        e->chain = s->bucket[b];
+        s->bucket[b] = e;
+        e->next = s->all;
+        s->all = e;
+        if (!dir) { s->files++; continue; }
+        if (d >= MAX_DEPTH || !OpenLevel(&lev[d], full, TRUE)) { ok = FALSE; continue; }
+        lev[d].srcLen = (int)strlen(at);
+        lev[d].dstLen = (int)strlen(rel);
+        CopyStr(at, full, sizeof at);
+        CopyStr(rel, sub, sizeof rel);
+        d++;
+    }
+    if (lev) FreeMem(lev, MAX_DEPTH * sizeof *lev);
+    return ok;
+}
+
+/* Every drawer on the way to a file */
+static BOOL MakeWay(const char *path)
+{
+    static char part[PATH_SIZE];
+    const char *p = strchr(path, ':');
+    for (p = p ? p + 1 : path; *p; p++) {
+        if (*p != '/') continue;
+        CopyStr(part, path, sizeof part);
+        part[p - path] = 0;
+        if (part[0] && !EnsureDrawer(part)) return FALSE;
+    }
+    return TRUE;
+}
+
+/* Takes a file out of a game: into a drawer of its own beside WHDLoad, or away
+   for good. A slave never goes to that drawer: iGame would list it as a game. */
+static BOOL TakeAway(const char *file)
+{
+    static char to[PATH_SIZE], line[LINE_SIZE];
+    int n = (int)strlen(file), top = (int)strlen(copyTop);
+    BOOL ok;
+    SetProtection((STRPTR)file, 0);
+    if (V(cyRemoved) == 1 || (n > 6 && SameName(file + n - 6, ".slave"))) ok = DeleteFile((STRPTR)file) ? TRUE : FALSE;
+    else {
+        while (file[top] == '/') top++;
+        ok = (JoinPath(copyTop, REMOVED_NAME, line, sizeof line) && JoinPath(line, file + top, to, sizeof to)
+              && MakeWay(to)) ? TRUE : FALSE;
+        if (ok) {
+            SetProtection((STRPTR)to, 0);
+            DeleteFile((STRPTR)to);                      /* one from an earlier update */
+            ok = Rename((STRPTR)file, (STRPTR)to) ? TRUE : FALSE;
+        }
+    }
+    if (ok) { cpRemoved++; CopyLogLine("REMOVED (not in the new version): ", file); }
+    else NotCopied(TRUE, "COULD NOT REMOVE: ", file);
+    return ok;
+}
+
+/* The files the new version doesn't have */
+static void TakeAwayOld(void)
+{
+    static char full[PATH_SIZE];
+    struct Ent *a, *d, *p;
+    for (a = sideHere->all; a && !stopAsked; a = a->next) {
+        if (a->dir || IsArt(a->path)) continue;
+        p = FindEnt(sidePi, a->path);
+        if (p && !p->dir) continue;
+        if (!JoinPath(gameDir, a->path, full, sizeof full)) continue;
+        if (IsNewer(&a->date, &gameOld)) {
+            cpKept++;
+            CopyLogLine("KEPT (written on this Amiga, a saved game?): ", full);
+            continue;
+        }
+        if (!TakeAway(full)) continue;
+        for (d = sideHere->all; d; d = d->next) {
+            int n = (int)strlen(d->path);
+            if (d->dir && !strncmp(d->path, a->path, n) && a->path[n] == '/') d->gone = TRUE;
+        }
+        Pump();
+    }
+    /* Drawers that are empty now. The list has the deepest first, and one that
+       still has something in it is not deleted by AmigaDOS. */
+    for (d = sideHere->all; d && !stopAsked; d = d->next) {
+        if (!d->dir || !d->gone) continue;
+        p = FindEnt(sidePi, d->path);
+        if ((!p || !p->dir) && JoinPath(gameDir, d->path, full, sizeof full)) DeleteFile((STRPTR)full);
+    }
+}
+
+/* A game that is on both sides. FALSE: it is up to date, there is no need to go
+   into it. TRUE: go into it and copy; GameDone() follows. */
+static BOOL LookAtGame(const char *from, const char *to)
+{
+    static char mark[PATH_SIZE];
+    struct Ent *p, *a;
+    BOOL ok, need = FALSE, newer = FALSE;
+    BPTR f;
+    cpGames++;
+    gameNew = gameDated = gameAgain = FALSE;
+    gameFailed = cpFailed; gameShut = cpShut; gameSkipped = cpSkipped; gameCopied = cpCopied; gameRemoved = cpRemoved;
+    CopyStr(gameDir, to, sizeof gameDir);
+    ok = ScanSide(&sidePi, from, TRUE);
+    if (!ScanSide(&sideHere, to, FALSE)) ok = FALSE;
+    if (ok) {
+        for (p = sidePi->all; p; p = p->next) {
+            BOOL art = IsArt(p->path);
+            a = FindEnt(sideHere, p->path);
+            if (p->dir) { if (!a) need = TRUE; continue; }
+            if (!a || a->dir || IsNewer(&p->date, &a->date)) { need = TRUE; if (!art) newer = TRUE; }
+            else if (a->size == 0 && p->size > 0) need = TRUE;
+            if (a && !a->dir && !art && !IsNewer(&a->date, &p->date) && (!gameDated || IsNewer(&a->date, &gameOld))) {
+                gameOld = a->date;
+                gameDated = TRUE;
+            }
+        }
+        if (sideHere->marked) { gameOld = sideHere->mark; gameDated = newer = need = TRUE; }
+        if (sidePi->files == 0) newer = FALSE;           /* that can't be right: leave the game alone */
+        gameAgain = (cpLast && sideHere->marked) ? TRUE : FALSE;
+        if (newer && gameDated && !sideHere->marked) {
+            ok = JoinPath(to, MARK_NAME, mark, sizeof mark);
+            f = ok ? Open((STRPTR)mark, MODE_NEWFILE) : 0;
+            if (f) { Close(f); DateFile(mark, &gameOld); }
+            else ok = FALSE;
+        }
+        gameNew = (ok && newer && gameDated) ? TRUE : FALSE;
+        if (gameNew) TakeAwayOld();
+        if (!need) cpChecked += sidePi->files;
+    } else need = TRUE;
+    if (!ok && !stopAsked) CopyLogLine("NOTHING IS REMOVED HERE (it could not be compared): ", to);
+    FreeSide(&sidePi);
+    FreeSide(&sideHere);
+    return need;
+}
+
+static void GameDone(void)
+{
+    static char mark[PATH_SIZE];
+    if (!gameAgain && (cpCopied != gameCopied || cpRemoved != gameRemoved)) cpUpdated++;
+    if (!stopAsked && !cpFull && cpFailed == gameFailed && cpShut == gameShut
+        && JoinPath(gameDir, MARK_NAME, mark, sizeof mark) && gameNew) DeleteFile((STRPTR)mark);
+    gameNew = gameDated = FALSE;
+}
 /* ---------------------------------------------------------------- */
 /* Turning what the Pi prints into lines for the log                */
 /*  - terminal escape sequences (colour) are dropped;               */
@@ -5356,6 +5674,11 @@ static const char *const helpText[] = {
     "Choose the drawer once, at \"Copy into\". WHDLoad/,",
     "HD_Loaders/ and JST/ are made inside it. A file is only",
     "copied when this Amiga has no copy, or an older one.",
+    "Full copy: every game. Update: only the games and demos",
+    "that are here already. Files their new version doesn't",
+    "have go to the drawer whdsync_removed, or are deleted.",
+    "Saved games stay: they are newer than the game's files,",
+    "so the Amiga's clock has to be right.",
     "Folders to copy: untick what you don't want of WHDLoad/,",
     "such as Languages, AGA or CD32. Copies made before stay.",
     "Files the Pi keeps write-protected can't be opened by the",
@@ -5623,7 +5946,9 @@ static void BuildUI(void)
     strCopyDest = AddStr(PB(P_BUILD) | PB(P_COPY), "Copy into", prefCopyDest, PATH_SIZE - 1, WF_DRAWER,
         "Your games drive or drawer on this Amiga. WHDLoad/,\nHD_Loaders/ and JST/ are made inside it.");
     cyCopyMode = AddChoice(PB(P_BUILD) | PB(P_COPY), "Copy", copyModeEntries, prefCopyMode,
-        "The latest new games: just the folder the last run made.\nQuick. Everything: the whole collection, but only the\nfiles this Amiga has no copy of, or an older one.");
+        "Latest: just what the last run made. Full copy: every file\nthis Amiga has no copy of, or an older one. Update: only\nfor the games and demos that are on this Amiga already.");
+    cyRemoved = AddChoice(PB(P_COPY), "Files no longer used", removedEntries, prefRemoved,
+        "Update: what to do with a game's files that its new\nversion doesn't have. Saved games are left where they are.");
     cyCopyVariant = AddChoice(PB(P_BUILD) | PB(P_COPY), "This Amiga uses", copyVariantEntries, prefCopyVariant,
         "Which collection to copy when a run builds them all.");
     for (i = 0; i < N_DIRS; i++) {

@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.9.8 - 2026-12-26
+
+### Added
+- **Update only what I already have**, a third choice at **Copy** in the Amiga
+  program: only the games and demos that are on the Amiga get their new and
+  changed files, and nothing else is added. When the Pi has a newer version of a
+  game, files that are not in it any more are removed. Saved games and scores
+  stay: they are told by their date.
+- **Files no longer used**, on the Copy page: move those files to the drawer
+  `whdsync_removed` (the default), or delete them.
+
+### Changed
+- "Everything new or changed" is now called **Full copy: the whole collection**.
+  It works as before and removes nothing.
+- Dates that differ by two seconds or less count as the same, so a drive that
+  keeps them less exactly doesn't get the same files again and again.
+
 ## 0.9.7 - 2026-12-26
 
 ### Added

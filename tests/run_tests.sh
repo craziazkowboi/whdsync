@@ -3271,6 +3271,30 @@ if command -v cc >/dev/null 2>&1; then
     check "the copy to the Amiga: every file comes along, icons and read-only ones too; drawers get icons, long names keep their ending" \
       '[ "$(grep -c PASS "$T/gh_files.log")" -eq 24 ] && ! grep -q FAIL "$T/gh_files.log"'
     grep FAIL "$T/gh_files.log" | sed 's/^/      /'
+    # "Update only what I already have": a new version on the Pi, an old one here
+    # that has been played with
+    UP="$T/guiupdate"; setup mkdir -p "$UP"
+    ( cd "$UP" || exit 1
+      f() { mkdir -p "${1%/*}"; echo "$2" > "$1"; TZ=UTC touch -t "$3" "$1"; }        # <file> <text> <date>
+      P="PI0:build/retro_rtg/WHDLoad/Games"; W="Work:G/WHDLoad/Games"
+      mkdir -p PI0:whdsync "Work:G"; touch PI0: Work:
+      for s in "$P" "$W"; do for n in A A/Alpha A/Delta B B/Beta; do f "$s/$n.info" icon 202201010000; done; f "$s/A/Alpha/data/disk.2" same 202201010000; f "$s/B/Beta/b.slave" b 202201010000; f "$s/A/Delta/d.slave" d 202201010000; done
+      f "$P/A/Alpha/Alpha.slave" "slave v2" 202606010000; f "$W/A/Alpha/Alpha.slave" "slave v1" 202301010000
+      f "$P/A/Alpha/newfile" new 202606010000;            f "$W/A/Alpha/oldfile" old 202201010000
+      f "$P/A/Alpha/level1" "level v2" 202101010000;      f "$W/A/Alpha/level1" "level v1" 202201010000
+      f "$P/A/Alpha/disk.1" "disk" 202201010000;          f "$W/A/Alpha/disk.1" "played disk" 202505010000
+      f "$W/A/Alpha/highs" "my score" 202504010000; f "$W/A/Alpha/olddir/save1" "my save" 202503010000; f "$W/A/Alpha/olddir/x" x 202201010000
+      f "$W/A/Alpha/gone/deep/y" y 202201010000; f "$W/A/Alpha/AlphaOld.slave" old 202201010000; f "$W/A/Alpha/igame.data" rating 202201010000
+      f "$P/A/Alpha/iGame.iff" "art v2" 202612010000;     f "$W/A/Alpha/iGame.iff" "art v1" 202405010000
+      f "$P/A/Delta/iGame.iff" "art v2" 202612010000;     f "$W/A/Delta/iGame.iff" "art v1" 202405010000; f "$W/A/Delta/extra" e 202101010000
+      f "$W/B/Beta/mynotes" notes 202101010000; f "$W/A/Mine/m.slave" mine 202101010000
+      f "$P/A/Gamma/g.slave" g 202606010000; f "$P/A/Gamma.info" icon 202606010000; f "$P/C/Zeta/z.slave" z 202606010000
+      f "PI0:build/retro_rtg/WHDLoad/Demos/D/Demo/d" d 202606010000; f "PI0:build/retro_rtg/HD_Loaders/tool" t 202606010000
+    )
+    gh_at "$UP" update update
+    check "updating only the games that are there: new files come, dropped ones go, saved games stay" \
+      '[ "$(grep -c PASS "$T/gh_update.log")" -eq 22 ] && ! grep -q FAIL "$T/gh_update.log"'
+    grep FAIL "$T/gh_update.log" | sed 's/^/      /'
     gh text
     check "every text fits its place, every control has a tooltip, every page fits 640 x 200" \
       '[ "$(grep -c PASS "$T/gh_text.log")" -eq 4 ] && ! grep -q FAIL "$T/gh_text.log"'

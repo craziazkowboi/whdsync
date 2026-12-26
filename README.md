@@ -16,7 +16,7 @@ downloads/            →  extract  →  artwork  →  sort  →  build/retro_ag
 - **On a Mac or a Linux computer** (a Raspberry Pi, a Pi Zero 2 W included), you run it from a terminal, and copy the finished collection to your Amiga.
 - **Safe by design.** It never deletes a collection until its replacement is ready, never overwrites artwork you changed yourself, and stops rather than guessing.
 - **Looks after itself.** A tool that is missing is installed before a run needs it, and a run nobody is watching never stops to wait for an answer.
-- **Tested.** 1008 automated tests plus 256 option checks, run offline on every change. GitHub Actions runs them on Ubuntu and on macOS (bash 3.2), with ShellCheck.
+- **Tested.** 1009 automated tests plus 256 option checks, run offline on every change. GitHub Actions runs them on Ubuntu and on macOS (bash 3.2), with ShellCheck.
 
 ---
 
@@ -207,7 +207,22 @@ pi python3 a314_run.py --stop
 
 **Save settings** writes your changes to `retroplay.conf` in the `whdsync` folder on the Pi's drive. Only the settings you changed are touched, each on its own line where it already is; comments and everything else stay exactly as they were, and the previous file is kept as `retroplay.conf.bak`. Choosing which collections to build also updates `ARTWORK_PACKS` to match, as `./setup.sh` does. If you press Start with changes not yet saved, it asks first.
 
-**Copying to the Amiga.** Tick **Copy after a build** and pick the drawer once at **Copy into** — your games drive or drawer; `WHDLoad/`, `HD_Loaders/` and `JST/` are made inside it. After a build that worked, the window copies either **the latest new games only** (the dated folder the run made, which is quick) or **everything new or changed** in the collection. A file is only copied when the Amiga has no copy or an older one, it is written under a temporary name and renamed once complete, and its date, protection bits and comment are carried across. **Copy now** does the same without a run; **Stop** ends a copy part-way.
+**Copying to the Amiga.** Tick **Copy after a build** and pick the drawer once at **Copy into** — your games drive or drawer; `WHDLoad/`, `HD_Loaders/` and `JST/` are made inside it. After a build that worked, the window copies what you chose at **Copy**:
+
+| Copy | What it does |
+|---|---|
+| **The latest new games only** | Just the dated folder the last run made. Quick |
+| **Full copy: the whole collection** | Every game and demo: all files this Amiga has no copy of, or an older one. Removes nothing |
+| **Update only what I already have** | Only the games and demos that are on this Amiga already. Copies their new and changed files, and removes what their new version no longer has. Adds no other games |
+
+A file is only copied when the Amiga has no copy or an older one, it is written under a temporary name and renamed once complete, and its date, protection bits and comment are carried across. **Copy now** does the same without a run; **Stop** ends a copy part-way.
+
+**Updating only what you have.** Delete the games you don't want from the Amiga, and this keeps the rest up to date without bringing the others back. A game counts as yours when its drawer is in the same place as in the collection, such as `WHDLoad/Games/A/Alpha` in your **Copy into** drawer.
+
+- *What is removed:* when the Pi has a newer version of a game, the files of the old version that are not in the new one. A game that has no newer version is left exactly as it is, and so is one that is only on your Amiga.
+- *Saved games and high scores stay.* They aren't in the archive either, so the window goes by the date: the copy gives every file the date it has in the archive, and a file written later than all of those was made on your Amiga. This needs an Amiga with a clock that is right. `iGame`'s own files are never removed.
+- *Removed files are not gone at once.* They go to the drawer `whdsync_removed` in your **Copy into** drawer, which you can delete when all is well. Only old `.slave` files are deleted right away, because iGame would list them as games. If you would rather have everything deleted, choose that at **Files no longer used** on the Copy page.
+- You can stop an update at any time; the next one goes on correctly from there. Everything removed or kept is listed in `A314RetroplayGUI_copylog.txt`.
 
 **Everything comes along, icons included.** The A314 can't open a file that is write-protected on the Pi, not even to read it, and some archives hold such files, `.info` icons among them. Every run that builds now takes that protection off, and when a copy still meets some, the window has the Pi do it and then copies them as well. If a file can't be copied for any other reason (a full drive, a name that is too long for it), a window at the end says how many, how many of them are icons, and why; each one is listed on the Output page and in `A314RetroplayGUI_copylog.txt`.
 
@@ -538,7 +553,7 @@ or run the script yourself without `--apply`: `python3 amiga_names.py build/retr
 Once a day, a run will tell you if a newer release exists:
 
 ```
- A newer release is available: 1.0   (you are running 0.9.7)
+ A newer release is available: 1.0   (you are running 0.9.8)
  Nothing has been downloaded - have a look and decide yourself:
    https://github.com/craziazkowboi/whdsync/releases
 ```
@@ -855,7 +870,7 @@ takes the same lock a build does, so they cannot clash with a nightly run.
 ## For developers
 
 ```bash
-tests/run_tests.sh                    # 1008 tests, no network needed
+tests/run_tests.sh                    # 1009 tests, no network needed
 tests/option_matrix.sh                # 256 runs: every option of every script
 MATRIX_SECTIONS="1 2" tests/option_matrix.sh    # just some sections
 ```
