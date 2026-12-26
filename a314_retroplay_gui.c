@@ -104,8 +104,8 @@
 
 #include <string.h>
 
-#define APP_RELEASE  "0.9.5"
-const char versionTag[] = "$VER: A314RetroplayGUI 0.9.5 (23.12.2026)";
+#define APP_RELEASE  "0.9.6"
+const char versionTag[] = "$VER: A314RetroplayGUI 0.9.6 (26.12.2026)";
 
 /* Room for the ASL requester and a deep drawer walk. SAS/C and libnix read
    this; the icon asks for the same from Workbench. */
@@ -2973,6 +2973,13 @@ static BOOL stopAsked = FALSE;
 static void UpdateButtons(void);
 
 static long cpChecked, cpCopied, cpSkipped, cpFailed;
+static long cpIcons;              /* of those skipped or failed: .info files */
+static long cpShut;               /* files the Pi would not open for this Amiga */
+static int cpCut;                 /* this drive cuts names off after so many characters; 0 not seen */
+static BOOL cpFull;               /* the drive is full */
+static BOOL cpLast;               /* the Pi has been asked to open them: now say which stay shut */
+static BOOL copyAgain = FALSE;    /* once the Pi has done that */
+static char copyWhat[16];         /* the collection being copied */
 static BPTR cpLog = 0;
 static UBYTE *cpBuf = NULL;
 
@@ -2981,6 +2988,17 @@ static void CopyLogLine(const char *what, const char *path)
     if (!cpLog) cpLog = Open((STRPTR)fCopyLog, MODE_NEWFILE);
     if (cpLog) { PutText(cpLog, what); PutText(cpLog, path); PutText(cpLog, "\n"); }
     AddLog2(what, path);
+}
+
+/* A file that stays behind: the Workbench shows no drawer without its icon,
+   so those are counted apart. */
+static void NotCopied(BOOL failed, const char *what, const char *path)
+{
+    int n = (int)strlen(path);
+    if (failed) cpFailed++; else cpSkipped++;
+    if (n > 5 && path[n - 5] == '.' && (path[n - 4] | 32) == 'i' && (path[n - 3] | 32) == 'n'
+        && (path[n - 2] | 32) == 'f' && (path[n - 1] | 32) == 'o') cpIcons++;
+    CopyLogLine(what, path);
 }
 
 static BOOL HasIllegalChars(const char *name)
@@ -3053,24 +3071,31 @@ static BOOL IsUnit(const char *name)
     return (name[0] && !name[1]) || (name[0] == '0' && strlen(name) <= 3) ? TRUE : FALSE;
 }
 
+#define COPY_OK    0
+#define COPY_SHUT  1                /* the Pi would not open it */
+#define COPY_ERR   2
 /* One file: written to a temporary name in the same drawer first, and only
    renamed over the old one once it is complete - an interrupted copy never
    leaves a half-written game file behind. Date, protection bits and
    comment are carried across, as Copy CLONE would. */
-static BOOL CopyOneFile(const char *src, const char *dst, const char *dstDir,
-                        struct FileInfoBlock *fib)
+static int CopyOneFile(const char *src, const char *dst, const char *dstDir,
+                       struct FileInfoBlock *fib)
 {
     static char tmp[PATH_SIZE];
     BPTR in, out;
     LONG n;
     BOOL ok = TRUE;
-    if (!JoinPath(dstDir, TEMP_NAME, tmp, sizeof tmp)) return FALSE;
+    if (!JoinPath(dstDir, TEMP_NAME, tmp, sizeof tmp)) return COPY_ERR;
     in = Open((STRPTR)src, MODE_OLDFILE);
-    if (!in) return FALSE;
+    if (!in) return COPY_SHUT;
     out = Open((STRPTR)tmp, MODE_NEWFILE);
-    if (!out) { Close(in); return FALSE; }
+    if (!out) { cpFull = IoErr() == ERROR_DISK_FULL ? TRUE : cpFull; Close(in); return COPY_ERR; }
     while ((n = Read(in, cpBuf, COPY_BUF)) > 0) {
-        if (Write(out, cpBuf, n) != n) { ok = FALSE; break; }
+        if (Write(out, cpBuf, n) != n) {
+            if (IoErr() == ERROR_DISK_FULL) cpFull = TRUE;
+            ok = FALSE;
+            break;
+        }
         HandleEvents(FALSE);
     }
     if (n < 0) ok = FALSE;
@@ -3081,31 +3106,65 @@ static BOOL CopyOneFile(const char *src, const char *dst, const char *dstDir,
         DeleteFile((STRPTR)dst);
         if (!Rename((STRPTR)tmp, (STRPTR)dst)) ok = FALSE;
     }
-    if (!ok) { DeleteFile((STRPTR)tmp); return FALSE; }
+    if (!ok) { DeleteFile((STRPTR)tmp); return COPY_ERR; }
     DateFile(dst, &fib->fib_Date);
     SetProtection((STRPTR)dst, fib->fib_Protection);
     if (fib->fib_Comment[0]) SetComment((STRPTR)dst, (STRPTR)fib->fib_Comment);
-    return TRUE;
+    return COPY_OK;
 }
 
-/* Copies a file when the Amiga has no copy of it, or an older one. */
+/* What is there by this name on the Amiga: 0 nothing, 1 a file, 2 a drawer.
+   A drive that cuts names off finds "Long name.info" when it has the drawer
+   "Long name", or half a name; cut says that it was the name of another. */
+static int WhatIsThere(const char *dst, const char *name, BOOL *cut, struct FileInfoBlock *fib)
+{
+    BPTR lock = Lock((STRPTR)dst, ACCESS_READ);
+    int kind = 0;
+    *cut = FALSE;
+    if (!lock) return 0;
+    if (Examine(lock, fib)) {
+        int n = (int)strlen((const char *)fib->fib_FileName);
+        kind = fib->fib_DirEntryType > 0 ? 2 : 1;
+        if (n < (int)strlen(name)) { *cut = TRUE; cpCut = n; }
+    } else kind = 1;
+    UnLock(lock);
+    return kind;
+}
+
+/* Copies a file when the Amiga has no copy of it, an older one, or an empty
+   one. Whatever the reason, a file that is not copied is said to be. */
 static void CopyIfNewer(const char *src, const char *dst, const char *dstDir,
                         struct FileInfoBlock *srcFib)
 {
-    BPTR lock = Lock((STRPTR)dst, ACCESS_READ);
-    BOOL need = TRUE;
-    if (lock) {
-        struct FileInfoBlock *fib = NewFib();
-        if (fib && Examine(lock, fib)) {
-            if (fib->fib_DirEntryType > 0) need = FALSE;      /* a drawer there */
-            else need = IsNewer(&srcFib->fib_Date, &fib->fib_Date);
-        }
-        FreeFib(fib);
-        UnLock(lock);
+    const char *name = (const char *)srcFib->fib_FileName;
+    struct FileInfoBlock *fib = NewFib();
+    BOOL cut, need = TRUE;
+    int kind;
+    if (!fib) { NotCopied(TRUE, "OUT OF MEMORY at: ", src); return; }
+    kind = WhatIsThere(dst, name, &cut, fib);
+    if (cut) {
+        need = FALSE;
+        NotCopied(FALSE, "SKIPPED (this drive cuts the name off): ", src);
+    } else if (kind == 2) {
+        need = FALSE;
+        NotCopied(FALSE, "SKIPPED (there is a drawer with its name): ", src);
+    } else if (kind == 1)
+        need = (IsNewer(&srcFib->fib_Date, &fib->fib_Date) || (fib->fib_Size == 0 && srcFib->fib_Size > 0)) ? TRUE : FALSE;
+    if (need) switch (CopyOneFile(src, dst, dstDir, srcFib)) {
+        case COPY_OK:
+            /* no drive cuts a shorter one, and looking takes time */
+            if (strlen(name) >= 30) WhatIsThere(dst, name, &cut, fib);
+            if (cut) NotCopied(FALSE, "SKIPPED (this drive cuts the name off): ", src);
+            else cpCopied++;
+            break;
+        case COPY_SHUT:
+            cpShut++;
+            if (cpLast) NotCopied(TRUE, "THE PI WOULD NOT OPEN IT: ", src);
+            break;
+        default:
+            NotCopied(TRUE, cpFull ? "NO ROOM FOR: " : "COULD NOT COPY: ", src);
     }
-    if (!need) return;
-    if (CopyOneFile(src, dst, dstDir, srcFib)) cpCopied++;
-    else { cpFailed++; CopyLogLine("COULD NOT COPY: ", src); }
+    FreeFib(fib);
 }
 
 static BOOL EnsureDrawer(const char *path)
@@ -3123,15 +3182,14 @@ static BOOL EnsureDrawer(const char *path)
 #define MAX_DEPTH 40
 struct Level { BPTR lock; struct FileInfoBlock *fib; int srcLen, dstLen; };
 
-static BOOL OpenLevel(struct Level *l, const char *src)
+static BOOL OpenLevel(struct Level *l, const char *src, BOOL counting)
 {
     l->fib = NewFib();
     l->lock = l->fib ? Lock((STRPTR)src, ACCESS_READ) : 0;
     if (l->lock && Examine(l->lock, l->fib) && l->fib->fib_DirEntryType > 0) return TRUE;
     if (l->lock) UnLock(l->lock);
     FreeFib(l->fib);
-    cpFailed++;
-    CopyLogLine("COULD NOT READ: ", src);
+    if (!counting) NotCopied(TRUE, "COULD NOT READ: ", src);
     return FALSE;
 }
 
@@ -3141,15 +3199,18 @@ static void CopyTree(const char *srcTop, const char *dstTop, BOOL counting)
     static char src[PATH_SIZE], dst[PATH_SIZE], from[PATH_SIZE], to[PATH_SIZE];
     struct Level *lev = (struct Level *)AllocMem(MAX_DEPTH * sizeof *lev, MEMF_PUBLIC);
     int d = 0, unitAt = 0, skip = (int)strlen(srcTop);
-    if (!lev) { cpFailed++; CopyLogLine("OUT OF MEMORY at: ", srcTop); return; }
+    if (!lev) { NotCopied(TRUE, "OUT OF MEMORY at: ", srcTop); return; }
     CopyStr(src, srcTop, sizeof src);
     CopyStr(dst, dstTop, sizeof dst);
     if (skip && srcTop[skip - 1] != ':' && srcTop[skip - 1] != '/') skip++;
-    if (OpenLevel(&lev[0], src)) d = 1;
+    if (OpenLevel(&lev[0], src, counting)) d = 1;
     while (d > 0) {
         struct Level *l = &lev[d - 1];
         const char *name = (const char *)l->fib->fib_FileName;
-        if (stopAsked || !ExNext(l->lock, l->fib)) {
+        if (stopAsked || cpFull || !ExNext(l->lock, l->fib)) {
+            /* the end of the drawer, or an error half-way through it */
+            LONG err = (stopAsked || cpFull) ? 0 : IoErr();
+            if (err && err != ERROR_NO_MORE_ENTRIES && !counting) NotCopied(TRUE, "COULD NOT READ ALL OF: ", src);
             UnLock(l->lock);
             FreeFib(l->fib);
             if (--d > 0) { src[lev[d].srcLen] = 0; dst[lev[d].dstLen] = 0; }
@@ -3165,20 +3226,21 @@ static void CopyTree(const char *srcTop, const char *dstTop, BOOL counting)
             HandleEvents(FALSE);
         }
         if (!JoinPath(src, name, from, sizeof from) || !JoinPath(dst, name, to, sizeof to)) {
-            cpSkipped++;
-            CopyLogLine("SKIPPED (path too long): ", name);
+            if (!counting) NotCopied(FALSE, "SKIPPED (path too long): ", name);
             continue;
         }
         if (!counting && LeftOut(from + skip)) continue;
         if (HasIllegalChars(name)) {
-            cpSkipped++;
-            CopyLogLine("SKIPPED (a character AmigaDOS can't store): ", from);
+            if (!counting) NotCopied(FALSE, "SKIPPED (a character AmigaDOS can't store): ", from);
             continue;
         }
         if (l->fib->fib_DirEntryType > 0) {
-            if (d >= MAX_DEPTH) { cpSkipped++; CopyLogLine("SKIPPED (too many drawers deep): ", from); }
-            else if (!counting && !EnsureDrawer(to)) { cpFailed++; CopyLogLine("COULD NOT MAKE DRAWER: ", to); }
-            else if (OpenLevel(&lev[d], from)) {
+            if (d >= MAX_DEPTH) NotCopied(FALSE, "SKIPPED (too many drawers deep): ", from);
+            else if (!counting && !EnsureDrawer(to)) {
+                if (IoErr() == ERROR_DISK_FULL) cpFull = TRUE;
+                NotCopied(TRUE, "COULD NOT MAKE DRAWER: ", to);
+            }
+            else if (OpenLevel(&lev[d], from, counting)) {
                 lev[d].srcLen = (int)strlen(src);          /* to come back to */
                 lev[d].dstLen = (int)strlen(dst);
                 CopyStr(src, from, sizeof src);
@@ -3219,9 +3281,41 @@ static BOOL NewestSubdir(const char *dir, char *out, int outSize)
     return JoinPath(dir, best, out, outSize);
 }
 
-/* Copies one collection's games to the drawer chosen for them. suffix is
-   aga, ecs, rtg, aga_laced... */
-static void DoCopy(const char *suffix)
+/* Files that were there already. Drawers that failed make the sum too small. */
+static long UpToDate(void)
+{
+    long n = cpChecked - cpCopied - cpSkipped - cpFailed - (cpLast ? 0 : cpShut);
+    return n < 0 ? 0 : n;
+}
+
+/* Says in a window of its own what did not come across, and why. */
+static void SayWhatIsMissing(void)
+{
+    static char text[LINE_SIZE];
+    text[0] = 0;
+    AppendNum(text, cpSkipped + cpFailed, sizeof text);
+    AppendStr(text, " file(s) or drawer(s) could not be copied", sizeof text);
+    if (cpIcons) {
+        AppendStr(text, ",\n", sizeof text);
+        AppendNum(text, cpIcons, sizeof text);
+        AppendStr(text, " of them icons (.info)", sizeof text);
+    }
+    AppendStr(text, ".\n", sizeof text);
+    if (cpFull) AppendStr(text, "\nThe drive is full, so the copy ended there. Make room and\npress \"Copy now\": it goes on where it was.\n", sizeof text);
+    if (cpCut) {
+        AppendStr(text, "\nThis drive cuts names off after ", sizeof text);
+        AppendNum(text, cpCut, sizeof text);
+        AppendStr(text, " characters. If it is a\nPFS3 drive: Tools, \"Check name length\", then \"Copy now\".\n", sizeof text);
+    }
+    if (cpShut) AppendStr(text, "\nThe Pi would not open some of them for this Amiga. What it\nsaid about that is on the Output page.\n", sizeof text);
+    AppendStr(text, "\nEach one is on the Output page, and in\n" N_COPYLOG ".", sizeof text);
+    Ask("_OK", text);
+}
+
+static void OpenOnPi(void);
+
+/* Copies one collection's games to the drawer chosen for them. */
+static void CopyNow(const char *suffix)
 {
     static char build[PATH_SIZE], src[PATH_SIZE], line[LINE_SIZE], dest[PATH_SIZE];
     char name[32];
@@ -3256,7 +3350,9 @@ static void DoCopy(const char *suffix)
     cpBuf = (UBYTE *)AllocMem(COPY_BUF, MEMF_PUBLIC);
     if (!cpBuf) { AddLog("Copy: not enough memory."); return; }
 
-    cpChecked = cpCopied = cpSkipped = cpFailed = 0;
+    cpChecked = cpCopied = cpSkipped = cpFailed = cpIcons = cpShut = 0;
+    cpCut = 0;
+    cpFull = FALSE;
     stopAsked = FALSE;
     runState = 2;
     UpdateButtons();
@@ -3281,8 +3377,9 @@ static void DoCopy(const char *suffix)
     CopyStr(line, stopAsked ? "Copy stopped: " : "Copy finished: ", sizeof line);
     AppendNum(line, cpCopied, sizeof line);
     AppendStr(line, " file(s) copied, ", sizeof line);
-    AppendNum(line, cpChecked - cpCopied - cpFailed < 0 ? 0 : cpChecked - cpCopied - cpFailed, sizeof line);
+    AppendNum(line, UpToDate(), sizeof line);
     AppendStr(line, " already up to date", sizeof line);
+    if (cpShut && !cpLast) { AppendStr(line, ", ", sizeof line); AppendNum(line, cpShut, sizeof line); AppendStr(line, " to follow", sizeof line); }
     if (cpSkipped) { AppendStr(line, ", ", sizeof line); AppendNum(line, cpSkipped, sizeof line); AppendStr(line, " skipped", sizeof line); }
     if (cpFailed) { AppendStr(line, ", ", sizeof line); AppendNum(line, cpFailed, sizeof line); AppendStr(line, " failed", sizeof line); }
     AddLog(line);
@@ -3290,6 +3387,29 @@ static void DoCopy(const char *suffix)
     if (cpSkipped || cpFailed) AddLog("What was left out is listed in " N_COPYLOG);
     runState = 0;
     UpdateButtons();
+    if (cpShut && !cpLast && !stopAsked && !cpFull) {
+        /* The A314 opens a file for writing even to read it, so one that is
+           write-protected on the Pi can't be read here. The Pi can mend that. */
+        CopyStr(line, "The Pi keeps ", sizeof line);
+        AppendNum(line, cpShut, sizeof line);
+        AppendStr(line, " file(s) write-protected, and the A314 can't open those.", sizeof line);
+        AddLog(line);
+        AddLog("Asking the Pi to change that. Then they are copied as well.");
+        copyAgain = TRUE;
+        OpenOnPi();
+        if (runState == 1) return;                       /* FinishRun() goes on with it */
+        copyAgain = FALSE;
+        cpFailed += cpShut;
+    }
+    if (cpSkipped || cpFailed) SayWhatIsMissing();
+}
+
+/* suffix is aga, ecs, rtg, aga_laced... */
+static void DoCopy(const char *suffix)
+{
+    CopyStr(copyWhat, suffix, sizeof copyWhat);
+    cpLast = copyAgain = FALSE;
+    CopyNow(copyWhat);
 }
 
 /* The collection ticked in the settings if it is the only one, or -1 */
@@ -4187,6 +4307,13 @@ static void FinishRun(void)
     }
     UpdateButtons();
 
+    if (copyAgain) {                                     /* the Pi has opened up its files */
+        copyAgain = FALSE;
+        if (stopAt || piDeaf) return;
+        cpLast = TRUE;
+        CopyNow(copyWhat);
+        return;
+    }
     if (copyAfterRun) {
         copyAfterRun = FALSE;
         if (code == 0 || code == 5) DoCopy(copySuffix);
@@ -4327,6 +4454,9 @@ static void DoInfo(const char *option, int kind)
         if (page != p) GoPage(p);
     }
 }
+
+/* Has the Pi make the files in build/ ones the A314 can open */
+static void OpenOnPi(void) { DoInfo("--make-copyable", RUN_INFO); }
 
 static void DoSave(void)
 {
@@ -5022,6 +5152,10 @@ static const char *const helpText[] = {
     "copied when this Amiga has no copy, or an older one.",
     "Folders to copy: untick what you don't want of WHDLoad/,",
     "such as Languages, AGA or CD32. Copies made before stay.",
+    "Files the Pi keeps write-protected can't be opened by the",
+    "A314. The Pi is asked to change that, and they follow by",
+    "themselves. If anything, an icon too, can't be copied, a",
+    "window says so at the end.",
     "",
     "\1Long names",
     "Some games have file names of more than 31 characters. A",

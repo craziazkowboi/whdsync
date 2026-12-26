@@ -883,6 +883,49 @@ rp_rotate_log() {   # args: file max_mb keep
     mv "$f" "$f.1"
 }
 
+# rp_make_copyable <folder>...
+# The A314's file system opens a file for reading AND writing, also when the
+# Amiga only wants to read it. A file that is write-protected on the Pi, or
+# belongs to somebody else, is then "not found" on the Amiga, and a copy goes
+# on without it. lha gives a file the permissions stored in the archive, and
+# read-only is one of them. So: the owner may read and write every file, and
+# enter every folder. Only what needs it is touched, and only permissions.
+# Sets RP_COPYABLE_FIXED to how many that were; returns 1 if some could not be.
+rp_make_copyable() {
+    local d n left who own rc=0
+    RP_COPYABLE_FIXED=0
+    who="$(id -u)"
+    # Run by root (a cron job of root's): to whom the whdsync folder belongs
+    own="$who:$(id -g)"
+    [ "$who" != 0 ] || own="$(ls -ldn "$RP_BASE_DIR" 2>/dev/null | awk '{ print $3 ":" $4 }')"
+    for d in "$@"; do
+        [ -d "$d" ] || continue
+        # Somebody else's files first: only sudo can change those.
+        if [ -n "$own" ] && [ -n "$(find "$d" ! -user "${own%%:*}" -print 2>/dev/null | head -1)" ]; then
+            n="$(find "$d" ! -user "${own%%:*}" -print 2>/dev/null | grep -c . || true)"
+            if [ "$who" = 0 ]; then chown -R -h "$own" "$d" 2>/dev/null
+            elif rp_can_sudo; then rp_sudo chown -R -h "$own" "$d" 2>/dev/null; fi
+            if [ -n "$(find "$d" ! -user "${own%%:*}" -print 2>/dev/null | head -1)" ]; then
+                rp_warn "$n file(s) in $d belong to another user, so the Amiga may not be able to copy them. Type this once:"
+                printf '      sudo chown -R %s "%s"\n' "$own" "$d" >&2
+                rc=1
+            else RP_COPYABLE_FIXED=$((RP_COPYABLE_FIXED + n)); fi
+        fi
+        # Folders one by one, so that find can go into them afterwards
+        n="$(find "$d" -type d ! -perm -700 -print -exec chmod u+rwx {} \; 2>/dev/null | grep -c . || true)"
+        n=$((n + $(find "$d" -type f ! -perm -600 -print 2>/dev/null | grep -c . || true)))
+        [ "$n" -gt 0 ] || continue
+        find "$d" -type f ! -perm -600 -exec chmod u+rw {} + 2>/dev/null
+        left="$(find "$d" \( -type f ! -perm -600 -o -type d ! -perm -700 \) -print 2>/dev/null | grep -c . || true)"
+        RP_COPYABLE_FIXED=$((RP_COPYABLE_FIXED + n - left))
+        if [ "$left" -gt 0 ]; then
+            rp_warn "$left file(s) in $d stay write-protected; the A314 can't open them, so the Amiga can't copy them."
+            rc=1
+        fi
+    done
+    return "$rc"
+}
+
 # rp_notify <title> <message> - never fails the caller.
 rp_notify() {   # rp_notify <title> <message>; returns 0 if at least one channel got it
     local title="$1" msg="$2" url sent=1
@@ -1070,8 +1113,8 @@ rp_layout_problems() {
 # can do real damage - e.g. an older extract.sh recreating
 # Users/<you>/Downloads/Amiga/... inside retro_* - so the set is checked as
 # a whole. Prints each script whose stamp doesn't match this lib.sh.
-RP_SUITE_VERSION="2026.12.23.2"
-RP_RELEASE="0.9.5"                # the release these scripts belong to
+RP_SUITE_VERSION="2026.12.26.1"
+RP_RELEASE="0.9.6"                # the release these scripts belong to
 RP_SUITE_FILES="all.sh start.sh extract.sh merge.sh sort.sh update.sh quick.sh aga.sh ecs.sh rtg.sh doctor.sh install_cron.sh uninstall_deps.sh setup.sh artwork_sync.sh artwork_fetch.sh"
 
 rp_suite_mismatches() {

@@ -8,6 +8,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <dirent.h>
+#include <unistd.h>
 #define timeval amiga_timeval      /* the system has one of its own */
 #define main gui_main
 #include "a314_retroplay_gui.c"
@@ -25,15 +27,24 @@ static void drive(const char *name) {
 }
 static void mapname(const char *in, char *out) {
     if (!strncmp(in, "PROGDIR:", 8)) sprintf(out, "./%s", in + 8);
-    else strcpy(out, in);
+    else if (!strncmp(in, "Short:", 6)) {       /* a drive that cuts names off after 31 */
+        int n = 0; char *o = out + 6; strcpy(out, "Short:");
+        for (in += 6; *in; in++) { if (*in == '/') n = 0; else if (++n > 31) continue; *o++ = *in; }
+        *o = 0;
+    } else strcpy(out, in);
 }
+static LONG ioErr = 0; static long room = -1;       /* bytes the drive still takes; -1 plenty */
 /* ---- fake DOS on stdio ---- */
 BPTR Open(STRPTR n, LONG mode) { char p[512];
   if (!strcmp((char *)n, "NIL:")) return MKBADDR(calloc(1, sizeof(struct FileHandle)));
-  mapname((char *)n, p); return (BPTR)fopen(p, mode == MODE_OLDFILE ? "r" : "w"); }
+  mapname((char *)n, p);
+  if (mode == MODE_OLDFILE && !strncmp(p, "PI0:", 4)) {   /* a314fs.py: open(path, 'r+b') */
+    struct stat st; if (stat(p, &st) != 0 || !(st.st_mode & 0200)) { ioErr = 205; return 0; } }
+  return (BPTR)fopen(p, mode == MODE_OLDFILE ? "r" : "w"); }
 LONG Close(BPTR f) { return fclose((FILE *)f) == 0; }
 LONG Read(BPTR f, APTR b, LONG n) { return (LONG)fread(b, 1, n, (FILE *)f); }
-LONG Write(BPTR f, APTR b, LONG n) { return (LONG)fwrite(b, 1, n, (FILE *)f); }
+LONG Write(BPTR f, APTR b, LONG n) { if (room >= 0 && runState == 2) { if (n > room) { ioErr = ERROR_DISK_FULL; return -1; } room -= n; }
+  return (LONG)fwrite(b, 1, n, (FILE *)f); }
 LONG DeleteFile(STRPTR n) { char p[512]; mapname((char *)n, p); return remove(p) == 0; }
 LONG Rename(STRPTR a, STRPTR b) { char p[512], q[512]; struct stat st; mapname((char *)a, p); mapname((char *)b, q);
   if (stat(q, &st) == 0) return 0;            /* AmigaDOS: never overwrites */
@@ -48,10 +59,21 @@ BPTR ParentDir(BPTR l) { char p[512], *e; strcpy(p, ((struct NamedLock *)BADDR(l
   if (!*p || p[strlen(p) - 1] == ':') return 0;
   if ((e = strrchr(p, '/')) != NULL) *e = 0; else if ((e = strchr(p, ':')) != NULL) e[1] = 0; else return 0;
   return lockOn(p); }
-LONG Examine(BPTR l, struct FileInfoBlock *f) { const char *p = ((struct NamedLock *)BADDR(l))->path, *e = strrchr(p, '/');
-  if (!e) e = strchr(p, ':'); strcpy((char *)f->fib_FileName, e ? e + 1 : p); f->fib_DirEntryType = 2; return 1; }
-LONG ExNext(BPTR l, struct FileInfoBlock *f) { return 0; }
-BPTR CreateDir(STRPTR n) { return 0; } LONG SetProtection(STRPTR n, LONG p) { return 1; } LONG IoErr(void) { return 0; }
+static void fillFib(struct FileInfoBlock *f, const char *path) { char p[512]; struct stat st; const char *e;
+  mapname(path, p); e = strrchr(p, '/'); if (!e) e = strchr(p, ':'); strcpy((char *)f->fib_FileName, e ? e + 1 : p);
+  memset(&st, 0, sizeof st); stat(p, &st); f->fib_DirEntryType = p[strlen(p) - 1] == ':' || S_ISDIR(st.st_mode) ? 2 : -3;
+  f->fib_Size = (LONG)st.st_size; f->fib_Date.ds_Days = (LONG)(st.st_mtime / 86400); f->fib_Date.ds_Minute = (LONG)(st.st_mtime % 86400 / 60); f->fib_Date.ds_Tick = (LONG)(st.st_mtime % 60 * 50); }
+LONG Examine(BPTR l, struct FileInfoBlock *f) { fillFib(f, ((struct NamedLock *)BADDR(l))->path); f->fib_DiskKey = 0; return 1; }
+static const char *breakIn = NULL;                 /* a drawer whose list breaks off */
+LONG ExNext(BPTR l, struct FileInfoBlock *f) { const char *top = ((struct NamedLock *)BADDR(l))->path; char p[512]; DIR *d; struct dirent *e; long i = 0;
+  mapname(top, p); if (!(d = opendir(p))) { ioErr = 218; return 0; }
+  while ((e = readdir(d)) != NULL) { if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
+    if (i++ < f->fib_DiskKey) continue;
+    if (breakIn && strstr(top, breakIn)) break;
+    f->fib_DiskKey = i; snprintf(p, sizeof p, "%s%s%s", top, top[strlen(top) - 1] == ':' ? "" : "/", e->d_name); fillFib(f, p); closedir(d); return 1; }
+  ioErr = e ? 218 : ERROR_NO_MORE_ENTRIES; closedir(d); return 0; }
+BPTR CreateDir(STRPTR n) { char p[512]; mapname((char *)n, p); return mkdir(p, 0755) == 0 ? lockOn((char *)n) : 0; }
+LONG SetProtection(STRPTR n, LONG p) { return 1; } LONG IoErr(void) { return ioErr; }
 LONG SetFileDate(STRPTR n, struct DateStamp *d) { return 1; } LONG SetComment(STRPTR n, STRPTR c) { return 1; }
 struct MsgPort *DeviceProc(STRPTR n) { return NULL; }
 static long seconds = 0;      /* the time, as the scenario wants it */
@@ -102,7 +124,7 @@ static struct DosPacket *send(LONG type, LONG a1, LONG a2, LONG a3) {
   pk.sp_Pkt.dp_Type = type; pk.sp_Pkt.dp_Arg1 = a1; pk.sp_Pkt.dp_Arg2 = a2; pk.sp_Pkt.dp_Arg3 = a3;
   answered = NULL; nIn = atIn = 0; inbox[nIn++] = &pk.sp_Msg; RunPackets(); return answered; }
 static void out(const char *s) { send(ACTION_WRITE, 0, (LONG)s, (LONG)strlen(s)); }
-static void over(void) { send(ACTION_END, 0, 0, 0); send(ACTION_END, 0, 0, 0); cur->busy = FALSE; if (RunOver()) FinishRun(); }
+static void over(void) { if (!cur) { check("a run was started", 0); return; } send(ACTION_END, 0, 0, 0); send(ACTION_END, 0, 0, 0); cur->busy = FALSE; if (RunOver()) FinishRun(); }
 static void fits(const char *kind, const char *s, int max, int *bad) {
   if (s && (int)strlen(s) > max) { printf("    too long (%d > %d): %s %s\n", (int)strlen(s), max, kind, s); (*bad)++; } }
 
@@ -403,6 +425,32 @@ int main(int argc, char **argv) {
     CheckNames(); seconds += 12; RunTick(); check("no answer in 10 seconds: let go of, and it says so", runState == 0 && ask("did not answer") && strstr(statusText, "not known")); con[0].busy = FALSE;
     namesDone[0] = 0; DoAction(ID_COPY); StopRun(); n = started; over(); check("Stop: the copy does not start either", runState == 0 && started == n && !strcmp(statusText, "Stopped."));
     v36 = FALSE; check("on 1.3, where there is no setfnsize, nothing is asked", NamesReady(ID_COPY) && started == n);
+  } else if (!strcmp(scenario, "files")) {
+    /* PI0:build/retro_rtg was made by the test: a few games, one of them with a
+       read-only icon, a read-only file and names longer than 31 characters */
+#define RUN_COPY(to) (put(strCopyDest, to), askText = NULL, askUnseen = 1, ioErr = 0, DoCopy("rtg"))
+#define SAME(to, what) (system("cd PI0:build/retro_rtg && find . " what " | sort > ../../want; cd ../../" to " && find . " what " | sort > ../have; cd .. && cmp -s want have") == 0)
+    drive("Work"); drive("Short"); put(strBuild, "PI0:build"); SetV(cyCopyMode, 1); for (i = 0; i < N_DIRS; i++) SetV(chkDir[i], 1);
+    RUN_COPY("Work:G");
+    check("files the Pi keeps write-protected: the Pi is asked to open them up", runState == 1 && cur && strstr(cur->cmd, "start.sh --make-copyable") && said("keeps 3 file(s) write-protected") && !askText);
+    check("...all the others are there", access("Work:G/WHDLoad/Games/A/Alpha/game.slave", F_OK) == 0 && access("Work:G/WHDLoad/Games/A/Alpha.info", F_OK) != 0);
+    system("chmod -R u+rwX PI0:build"); out("3 file(s) and folder(s) opened up.\r\n@@whdsync-exit=0\r\n"); over();
+    check("...then they are copied, by themselves: nothing is missing, icons included", runState == 0 && cpCopied == 3 && !cpFailed && !askText && SAME("Work:G", ""));
+    check("...with what is in them", system("diff -r PI0:build/retro_rtg Work:G") == 0);
+    RUN_COPY("Work:G"); check("again: nothing to do", cpCopied == 0 && cpChecked > 5 && UpToDate() == cpChecked && !askText);
+    system("rm Work:G/WHDLoad/Games/A/Alpha.info; : > Work:G/WHDLoad/Games/B/Beta.info; touch Work:G/WHDLoad/Games/B/Beta.info");
+    RUN_COPY("Work:G"); check("an icon that was deleted, and one that is empty: both come again", cpCopied == 2 && system("diff -r PI0:build/retro_rtg Work:G") == 0);
+    system("chmod a-w 'PI0:build/retro_rtg/WHDLoad/Games/A/Alpha.info'"); system("rm Work:G/WHDLoad/Games/A/Alpha.info");
+    RUN_COPY("Work:G"); out("sudo chown\r\n@@whdsync-exit=4\r\n"); over();
+    check("the Pi can't open it either: a window says so, and that it is an icon", runState == 0 && ask("1 file(s)") && ask("1 of them icons (.info)") && ask("would not open") && cpFailed == 1);
+    check("...once, not for ever", started == 2);
+    system("chmod -R u+rwX PI0:build");
+    RUN_COPY("Short:G"); check("a drive that cuts names off: the icon that got its drawer's name is not passed over in silence", runState == 0 && cpCut == 31 && ask("after 31 characters") && ask("icons (.info)") && ask("Check name length"));
+    check("...and the short names are all there", access("Short:G/WHDLoad/Games/A/Alpha.info", F_OK) == 0);
+    i = (int)cpSkipped; RUN_COPY("Short:G"); check("...the next copy says the same", cpSkipped == i && cpCopied == 0 && UpToDate() == cpChecked - i);
+    system("mkdir -p Work:F"); room = 40; RUN_COPY("Work:F"); check("a full drive: it stops there and says so", cpFull && ask("The drive is full") && cpFailed == 1 && runState == 0); room = -1;
+    RUN_COPY("Work:F"); check("...with room made, it goes on where it was", !askText && SAME("Work:F", "") && cpFull == FALSE);
+    system("mkdir -p Work:H"); breakIn = "Games/A/Alpha"; RUN_COPY("Work:H"); check("a drawer that can't be read to its end is reported", cpFailed == 1 && ask("could not be copied") && said("COULD NOT READ ALL OF")); breakIn = NULL;
   } else if (!strcmp(scenario, "entries")) {
     /* the ways to mount, in order */
     info.di_DevInfo = 0; drive("SYS"); drive("DEVS"); drive("L"); drive("RAM");

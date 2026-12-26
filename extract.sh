@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# retroplay-suite: 2026.12.23.2   (every script in the set must carry the same stamp)
+# retroplay-suite: 2026.12.26.1   (every script in the set must carry the same stamp)
 # Started as "sh all.sh"? On a Mac that is bash; on Linux it is a smaller shell
 # that stops with "Syntax error". Either way, carry on in bash. (Plain sh only up to here.)
 case "${BASH_VERSION:-}:${SHELLOPTS:-}" in :*|*posix*) [ -n "${RP_IN_BASH:-}" ] || { RP_IN_BASH=1; export RP_IN_BASH; exec bash "$0" ${1+"$@"}; } ;; esac; unset RP_IN_BASH
@@ -613,6 +613,9 @@ extract_contained() {   # <archive> <dest letter folder> <ext>  -> 0 ok, 1 faile
              ! -path "$stage" ! -path "$stage/*" -print 2>/dev/null | head -1)"
     if [ -n "$esc" ]; then rm -rf -- "$xdir"; return 3; fi
     rp_prune_escaping_symlinks "$stage" >/dev/null 2>&1
+    # Read-only in the archive is read-only here, and the A314 can't open that
+    # (see rp_make_copyable). Only this archive's own files are touched.
+    chmod -R u+rwX "$stage" 2>/dev/null
     # "Success" with nothing to show for it is a failure: lha exits 0 on a
     # file that is not an archive, and the game would just quietly be missing.
     if [ -z "$(find "$stage" -mindepth 1 -print 2>/dev/null | head -1)" ]; then rm -rf -- "$xdir"; return 4; fi

@@ -1,5 +1,31 @@
 # Changelog
 
+## 0.9.6 - 2026-12-26
+
+### Fixed
+- **Files missing on the Amiga after a copy, `.info` icons among them.** The
+  A314's file system opens a file for writing even when the Amiga only reads it,
+  so a file that is read-only on the Pi could not be copied. Some archives hold
+  such files, and unpacking kept them read-only. Now unpacking makes them
+  writable, a run that builds does the same for the collections it finds, and a
+  copy that still meets some asks the Pi to change them and then copies them.
+  Files that belong to another user (after a run with `sudo`) are handled too.
+- An icon was passed over in silence when the Amiga's drive cuts long names off
+  and the shortened name was that of its drawer. That is reported now.
+- A drawer whose list breaks off half-way is reported, not taken as complete.
+- An empty file on the Amiga, left by a copy that went wrong, is copied again.
+
+### Added
+- When something could not be copied, a window at the end says how many files,
+  how many of them are icons, and why.
+- A copy stops when the Amiga's drive is full, says so, and goes on from there
+  the next time.
+- `./start.sh --make-copyable` opens up the files in `build/` by hand.
+
+### Changed
+- README: the Amiga part comes first, and says who does what; the set-up for Mac
+  and Linux is optional with an A314.
+
 ## 0.9.5 - 2026-12-23
 
 ### Fixed

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# retroplay-suite: 2026.12.23.2   (every script in the set must carry the same stamp)
+# retroplay-suite: 2026.12.26.1   (every script in the set must carry the same stamp)
 # Started as "sh all.sh"? On a Mac that is bash; on Linux it is a smaller shell
 # that stops with "Syntax error". Either way, carry on in bash. (Plain sh only up to here.)
 case "${BASH_VERSION:-}:${SHELLOPTS:-}" in :*|*posix*) [ -n "${RP_IN_BASH:-}" ] || { RP_IN_BASH=1; export RP_IN_BASH; exec bash "$0" ${1+"$@"}; } ;; esac; unset RP_IN_BASH
@@ -174,6 +174,9 @@ show_usage_and_exit() {
       echo "  --install-missing-tools  Install whatever is missing now, and nothing else"
       echo "                        (the same as ./setup.sh --tools). With a command:"
       echo "                        before it, whatever AUTO_INSTALL says."
+      echo "  --make-copyable       Take the write protection off the files in build/. The"
+      echo "                        A314 can't open a protected file, so the Amiga could"
+      echo "                        not copy it. Every run that builds does this too."
       echo "  --check-server        Log in to the download server and list one folder;"
       echo "                        nothing is downloaded. Says banned, busy, full, no"
       echo "                        answer and so on, and what to do. Exit code 0 means"
@@ -302,7 +305,7 @@ NO_TOOLS_NEEDED=0
 for _a in "$@"; do
     case "$_a" in
         --status|--doctor|--why-*|--show-failed|--retry-failed|--unlock-stale|\
-        --plan|--dry-run|--check-server|--test-notify|--support-bundle|--clean-backups)
+        --plan|--dry-run|--check-server|--test-notify|--support-bundle|--clean-backups|--make-copyable)
             NO_TOOLS_NEEDED=1 ;;
     esac
 done
@@ -570,6 +573,14 @@ while [ $# -gt 0 ]; do
     --status)
       rp_print_status
       exit 0
+      ;;
+    --make-copyable)
+      # For the A314: see rp_make_copyable. The Amiga program runs this when a
+      # copy meets files it can't open.
+      echo "Looking for files in build/ that the A314 can't open..."
+      if rp_make_copyable "$RP_BUILD_ROOT"/retro "$RP_BUILD_ROOT"/retro_* "$RP_BUILD_ROOT"/new_*; then st=0; else st=4; fi
+      echo "$RP_COPYABLE_FIXED file(s) and folder(s) opened up. Their contents were not changed."
+      exit "$st"
       ;;
     --check-update)
       rp_check_for_update force

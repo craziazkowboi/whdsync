@@ -16,7 +16,7 @@ downloads/            →  extract  →  artwork  →  sort  →  build/retro_ag
 - **On a Mac or a Linux computer** (a Raspberry Pi, a Pi Zero 2 W included), you run it from a terminal, and copy the finished collection to your Amiga.
 - **Safe by design.** It never deletes a collection until its replacement is ready, never overwrites artwork you changed yourself, and stops rather than guessing.
 - **Looks after itself.** A tool that is missing is installed before a run needs it, and a run nobody is watching never stops to wait for an answer.
-- **Tested.** 999 automated tests plus 256 option checks, run offline on every change. GitHub Actions runs them on Ubuntu and on macOS (bash 3.2), with ShellCheck.
+- **Tested.** 1005 automated tests plus 256 option checks, run offline on every change. GitHub Actions runs them on Ubuntu and on macOS (bash 3.2), with ShellCheck.
 
 ---
 
@@ -208,6 +208,8 @@ pi python3 a314_run.py --stop
 **Save settings** writes your changes to `retroplay.conf` in the `whdsync` folder on the Pi's drive. Only the settings you changed are touched, each on its own line where it already is; comments and everything else stay exactly as they were, and the previous file is kept as `retroplay.conf.bak`. Choosing which collections to build also updates `ARTWORK_PACKS` to match, as `./setup.sh` does. If you press Start with changes not yet saved, it asks first.
 
 **Copying to the Amiga.** Tick **Copy after a build** and pick the drawer once at **Copy into** — your games drive or drawer; `WHDLoad/`, `HD_Loaders/` and `JST/` are made inside it. After a build that worked, the window copies either **the latest new games only** (the dated folder the run made, which is quick) or **everything new or changed** in the collection. A file is only copied when the Amiga has no copy or an older one, it is written under a temporary name and renamed once complete, and its date, protection bits and comment are carried across. **Copy now** does the same without a run; **Stop** ends a copy part-way.
+
+**Everything comes along, icons included.** The A314 can't open a file that is write-protected on the Pi, not even to read it, and some archives hold such files, `.info` icons among them. Every run that builds now takes that protection off, and when a copy still meets some, the window has the Pi do it and then copies them as well. If a file can't be copied for any other reason (a full drive, a name that is too long for it), a window at the end says how many, how many of them are icons, and why; each one is listed on the Output page and in `A314RetroplayGUI_copylog.txt`.
 
 **Folders to copy** says which folders inside `WHDLoad/` come along. Untick **Languages**, **AGA**, **CD32** or **CDTV** on the Build page; the Copy page has **NTSC**, **MT32**, **Games**, **Demos** and **Magazines** as well. AGA games among the languages go the same way as the others. The choice is only about copying: the collection on the Pi stays complete, and what was copied before is not deleted. `HD_Loaders/` and `JST/` are always copied.
 
@@ -532,7 +534,7 @@ or run the script yourself without `--apply`: `python3 amiga_names.py build/retr
 Once a day, a run will tell you if a newer release exists:
 
 ```
- A newer release is available: 1.0   (you are running 0.9.5)
+ A newer release is available: 1.0   (you are running 0.9.6)
  Nothing has been downloaded - have a look and decide yourself:
    https://github.com/craziazkowboi/whdsync/releases
 ```
@@ -631,6 +633,8 @@ It checks the whole setup and, for anything wrong, tells you the command that fi
 | The Amiga froze after the Pi was restarted | See *Restarting the Pi* under [Running it from the Amiga](#running-it-from-the-amiga-a314). Switch the Amiga off and on |
 | **Mount Pi** says the Pi does not answer yet | The Pi needs a minute or so after switching on. Try again then; nothing has been mounted meanwhile, on purpose |
 | **Mount Pi** says the drive is in the Amiga's list, but does not answer or can't be read | It was mounted, perhaps by your `S:User-Startup` or `DEVS:DOSDrivers`, before the Pi was ready. Restart the Amiga while the Pi stays on. To keep it from happening, take that entry out and use the button |
+| Icons (`.info`) or other files are missing on the Amiga after a copy | Up to 0.9.5, files that were read-only on the Pi were left out. Update the scripts and the Amiga program, and press **Copy now**: only what is missing is copied |
+| "belong to another user, so the Amiga may not be able to copy them" | whdsync was once run with `sudo`, or by root. Type the line it shows, once, on the Pi |
 | The A314 window says "The A314 did not answer" | The Pi is still starting (it needs a minute or so), or its A314 service isn't running |
 | "This machine asks for a password before it installs anything" | A tool is missing and nobody was there to type the password. Run `./setup.sh --tools` once at the Pi or over SSH, or, in a Shell on the Amiga, `cd PI0:whdsync` and then `pi bash setup.sh --tools` |
 | "unlzx is not installed" | A warning, not a stop: the few `.lzx` archives are tried with `unar`. A run tries to build it once a day; `./setup.sh --tools` does it now |
@@ -731,6 +735,7 @@ Every script takes `-h` / `--help`. Options are case-insensitive where a variant
 | `./start.sh` | Menu |
 | `./doctor.sh` | Check the setup and explain any fixes |
 | `./start.sh --version` | The one suite version and release |
+| `./start.sh --make-copyable` | Take the write protection off the files in `build/`, which the A314 can't open. Every run that builds does this at its end, and the Amiga program when it needs it |
 | `./start.sh --install-missing-tools` | Install everything that is missing now, and nothing else (the same as `./setup.sh --tools`) |
 
 ### `all.sh` — the engine
@@ -846,7 +851,7 @@ takes the same lock a build does, so they cannot clash with a nightly run.
 ## For developers
 
 ```bash
-tests/run_tests.sh                    # 999 tests, no network needed
+tests/run_tests.sh                    # 1005 tests, no network needed
 tests/option_matrix.sh                # 256 runs: every option of every script
 MATRIX_SECTIONS="1 2" tests/option_matrix.sh    # just some sections
 ```

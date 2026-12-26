@@ -65,6 +65,8 @@ struct DeviceList { BPTR dl_Next; LONG dl_Type; struct MsgPort *dl_Task; BPTR dl
 #define MODE_NEWFILE 1006
 #define ACCESS_READ -2
 #define ERROR_ACTION_NOT_KNOWN 209
+#define ERROR_DISK_FULL 221
+#define ERROR_NO_MORE_ENTRIES 232
 #define ACTION_WAIT_CHAR 20
 #define ACTION_SET_DATE 34
 #define ACTION_READ 'R'

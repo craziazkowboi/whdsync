@@ -90,6 +90,7 @@ echo "$stem" >> "$(dirname "$0")/extract_calls"
 IFS=_ read -r -a f <<< "$stem"; name=""; ver=""
 for t in "${f[@]}"; do case "$t" in v[0-9]*) ver="$t";; *) name="${name:+${name}_}$t";; esac; done
 mkdir -p "$name"; echo "$stem" > "$name/$ver.txt"; touch "$name.info"
+[ ! -e "$(dirname "$0")/readonly" ] || chmod 444 "$name.info" "$name/$ver.txt"   # as some archives are
 EOF
 for t in 7z unar unlzx; do cp "$MOCK/lha" "$MOCK/$t"; done
 # wget: "mirrors" the matching mock-server folder into the current folder
@@ -3258,6 +3259,17 @@ if command -v cc >/dev/null 2>&1; then
     check "PFS: setfnsize is asked before a copy, set to 107 only on a yes, and missed with a warning" \
       '[ "$(grep -c PASS "$T/gh_names.log")" -eq 25 ] && ! grep -q FAIL "$T/gh_names.log"'
     grep FAIL "$T/gh_names.log" | sed 's/^/      /'
+    # The copy itself, on real files: read-only ones, cut names, a full drive
+    FP="$T/guifiles"; FB="$FP/PI0:build/retro_rtg/WHDLoad"; FL=AVeryLongGameNameWithoutAnySpaces
+    setup mkdir -p "$FB/Games/A/Alpha/data" "$FB/Games/B/Beta" "$FB/Demos/L/$FL" "$FB/Games/L/TwentyEightLettersForAName12" "$FP/PI0:build/retro_rtg/HD_Loaders" "$FP/Work:G" "$FP/Short:G"
+    touch "$FP/PI0:" "$FP/Work:" "$FP/Short:"
+    for f in Games/A/Alpha/game.slave Games/A/Alpha.info Games/A/Alpha/data/disk.1 Games/A/Alpha/ReadMe.info Games/B/Beta/b.slave Games/B/Beta.info \
+             Demos/L/$FL/x.slave Demos/L/$FL.info Games/L/TwentyEightLettersForAName12/t Games/L/TwentyEightLettersForAName12.info ../HD_Loaders/tool; do echo "$f" > "$FB/$f"; done
+    chmod 444 "$FB/Games/A/Alpha.info" "$FB/Games/A/Alpha/ReadMe.info" "$FB/Games/B/Beta/b.slave"
+    gh_at "$FP" files files
+    check "the copy to the Amiga: every file comes along, icons and read-only ones too, and what can't is said" \
+      '[ "$(grep -c PASS "$T/gh_files.log")" -eq 15 ] && ! grep -q FAIL "$T/gh_files.log"'
+    grep FAIL "$T/gh_files.log" | sed 's/^/      /'
     gh text
     check "every text fits its place, every control has a tooltip, every page fits 640 x 200" \
       '[ "$(grep -c PASS "$T/gh_text.log")" -eq 4 ] && ! grep -q FAIL "$T/gh_text.log"'
@@ -3746,6 +3758,22 @@ check "doctor.sh says how it is used and how much is in it" 'grep -q "your own a
 printf 'ARTWORK_OTHER_DIR="artwork/iGame_zzz"\nARTWORK_OTHER_USE="last"\n' > "$NV/retroplay.conf"; nv own13 ./merge.sh --rtg -d build/retro_rtg --why Beta
 check "a name inside the whdsync folder works, and one of the iGame_ folders is not looked at twice" '[ "$(grep -cE "^  [A-Z_]+ .*iGame_zzz$" "$T/nv_own13.log")" -eq 1 ] && grep -q YOUR_FOLDER "$T/nv_own13.log"'
 check "PFS names: 106 characters, which is what setfnsize 107 allows" '[ "$(sed -n "s/^PFS_LIMIT=\([0-9]*\).*/\1/p" "$ROOT/sort.sh")" -eq 106 ]'
+
+section "139. Files the A314 can't open: read-only ones, icons included"
+RO="$T/readonly tree"; cp -r "$T/novar" "$RO"; NVKEEP="$NV"; NV="$RO"; nv_conf rtg
+rm -rf "$NV/build" "$NV/.retroplay" "$NV/downloads"; for a in WHDLoad/Games/A/Alpha_v1.0.lha WHDLoad/Games/B/Beta_v1.0.lha; do
+  mkdir -p "$NV/downloads/${a%/*}"; echo "xx-lh5-archive $a" > "$NV/downloads/$a"; done
+protected() { find "$NV/build" \( -type f ! -perm -600 -o -type d ! -perm -700 \) | grep -c .; }
+touch "$MOCK/readonly"; nv ro0 ./start.sh --sync --skip-update; st=$?; rm -f "$MOCK/readonly"
+check "an archive full of read-only files is unpacked writable" '[ "$st" -eq 0 ] && [ -f "$NV/build/retro_rtg/$AL.info" ] && [ "$(protected)" -eq 0 ]'
+chmod 444 "$NV/build/retro_rtg/$AL.info" "$NV/build/retro_rtg/$AL/v1.0.txt"; chmod 500 "$NV/build/retro_rtg/$AL"; before="$(cksum < "$NV/build/retro_rtg/$AL.info")"
+nv ro1 ./start.sh --make-copyable; st=$?
+check "--make-copyable opens up a collection from before" '[ "$st" -eq 0 ] && [ "$(protected)" -eq 0 ] && grep -q "^3 file(s) and folder(s) opened up" "$T/nv_ro1.log"'
+check "...without changing what is in the files" '[ "$(cksum < "$NV/build/retro_rtg/$AL.info")" = "$before" ]'
+nv ro2 ./start.sh --make-copyable; check "...and a second time there is nothing left to do" 'grep -q "^0 file(s)" "$T/nv_ro2.log"'
+chmod 444 "$NV/build/retro_rtg/$AL.info"
+nv ro3 ./all.sh --refresh-artwork --skip-update; check "a run that works on a collection does it as well, and says so" '[ "$(protected)" -eq 0 ] && grep -q "write-protected file(s) opened up" "$T/nv_ro3.log"'
+NV="$NVKEEP"
 
 # ================================================================ summary ===
 echo

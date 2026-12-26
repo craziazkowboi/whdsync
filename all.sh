@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# retroplay-suite: 2026.12.23.2   (every script in the set must carry the same stamp)
+# retroplay-suite: 2026.12.26.1   (every script in the set must carry the same stamp)
 # Started as "sh all.sh"? On a Mac that is bash; on Linux it is a smaller shell
 # that stops with "Syntax error". Either way, carry on in bash. (Plain sh only up to here.)
 case "${BASH_VERSION:-}:${SHELLOPTS:-}" in :*|*posix*) [ -n "${RP_IN_BASH:-}" ] || { RP_IN_BASH=1; export RP_IN_BASH; exec bash "$0" ${1+"$@"}; } ;; esac; unset RP_IN_BASH
@@ -1737,6 +1737,12 @@ note_backup_space
 stage_end build_seconds
 BUILD_TIMER_STARTED=0
 amiga_names_cleanup
+
+# Collections from before 0.9.6, and artwork packs, can hold read-only files.
+if [ "$DRY_RUN" -eq 0 ]; then
+    rp_make_copyable "$RP_BUILD_ROOT"/retro "$RP_BUILD_ROOT"/retro_* "$RP_BUILD_ROOT"/new_* || true
+    [ "$RP_COPYABLE_FIXED" -eq 0 ] || report "$RP_COPYABLE_FIXED write-protected file(s) opened up, so that the Amiga can copy them through the A314"
+fi
 
 # All possible work is done; report extraction failures with exit 5.
 [ "$INTEGRITY_ISSUES" -eq 1 ] && exit "$RP_EXIT_INTEGRITY"
