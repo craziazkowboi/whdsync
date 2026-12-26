@@ -94,28 +94,89 @@ struct Process *CreateNewProc(struct TagItem *t) { started++; starting = NULL; r
 APTR AllocMem(ULONG n, ULONG f) { return calloc(1, n); } void FreeMem(APTR p, ULONG n) { free(p); }
 BYTE AllocSignal(LONG n) { return 20; } void FreeSignal(LONG n) {}
 static struct Process self; struct Task *FindTask(STRPTR n) { return (struct Task *)&self; }
-void Forbid(void) {} void Permit(void) {} void Signal(struct Task *t, ULONG s) {} ULONG Wait(ULONG s) { return 0; }
+void Forbid(void) {} void Permit(void) {} void Signal(struct Task *t, ULONG s) {} static ULONG user(void); ULONG Wait(ULONG s) { return user(); }
 static struct Con *to = NULL;  /* whose console the packets go to; NULL: the run shown */
 static struct Message *inbox[16]; static int nIn = 0, atIn = 0; static struct DosPacket *answered = NULL;
-struct Message *GetMsg(struct MsgPort *p) { return (to ? to : cur) && p == (to ? to : cur)->port && atIn < nIn ? inbox[atIn++] : NULL; }
+static struct Message *display(struct MsgPort *p);
+struct Message *GetMsg(struct MsgPort *p) { struct Message *m = display(p); return m ? m : (to ? to : cur) && p == (to ? to : cur)->port && atIn < nIn ? inbox[atIn++] : NULL; }
 void PutMsg(struct MsgPort *p, struct Message *m) { answered = (struct DosPacket *)m->mn_Node.ln_Name; }
 void ReplyMsg(struct Message *m) {} struct Message *WaitPort(struct MsgPort *p) { return NULL; }
-struct Library *OpenLibrary(STRPTR n, ULONG v) { static struct Library icon; return !strcmp((char *)n, "icon.library") ? &icon : NULL; } void CloseLibrary(struct Library *l) {}
+struct Library *OpenLibrary(STRPTR n, ULONG v) { static struct Library icon; return !strcmp((char *)n, "icon.library") || !strcmp((char *)n, "workbench.library") ? &icon : NULL; } void CloseLibrary(struct Library *l) {}
 BYTE OpenDevice(STRPTR n, ULONG u, struct IORequest *r, ULONG f) { return 1; } void CloseDevice(struct IORequest *r) {}
 void SendIO(struct IORequest *r) {} struct IORequest *CheckIO(struct IORequest *r) { return NULL; }
 BYTE WaitIO(struct IORequest *r) { return 0; } void AbortIO(struct IORequest *r) {}
-/* ---- no screen: nothing may be drawn without a window ---- */
-static int drew = 0;
-void SetAPen(struct RastPort *r, ULONG p) { drew++; } void SetBPen(struct RastPort *r, ULONG p) { drew++; } void SetDrMd(struct RastPort *r, ULONG p) { drew++; }
-void Move(struct RastPort *r, LONG x, LONG y) { drew++; } LONG Text(struct RastPort *r, STRPTR s, ULONG n) { drew++; return 0; }
-void RectFill(struct RastPort *r, LONG a, LONG b, LONG c, LONG d) { drew++; }
-struct TextFont *OpenFont(struct TextAttr *t) { return NULL; } void CloseFont(struct TextFont *f) {} LONG SetFont(struct RastPort *r, struct TextFont *f) { return 0; }
-struct Window *OpenWindow(struct NewWindow *n) { return NULL; } struct Window *OpenWindowTagList(struct NewWindow *n, struct TagItem *t) { return NULL; } void CloseWindow(struct Window *w) {}
+/* ---- the display: no screen to begin with, and then nothing may be drawn.
+   With one (scenario "show") every stroke has to be inside its window. ---- */
+static int drew = 0, outside = 0;
+static struct TextAttr font8 = { (STRPTR)"topaz.font", 8, 0, 1 }; static struct TextFont topaz8 = { 8, 0, 1, 8, 6 };
+static struct FakeScreen { struct Screen s; int open; ULONG id; } wbScreen, ownOne;
+static struct FakeWin { struct Window w; struct RastPort rp; struct MsgPort port; int open, x, y; struct Menu *strip; ULONG flags; } fake[8];
+static int nFake = 0, noOwn = 0;
+static struct { struct MsgPort *port; struct IntuiMessage m; } queue[40]; static int nQueue = 0, atQueue = 0;
+static struct FakeWin *on(struct RastPort *r) { int i; for (i = 0; i < 8; i++) if (fake[i].open && r == &fake[i].rp) return &fake[i]; drew++; return NULL; }
+void SetAPen(struct RastPort *r, ULONG p) { on(r); } void SetBPen(struct RastPort *r, ULONG p) { on(r); } void SetDrMd(struct RastPort *r, ULONG p) { on(r); }
+static void inside(struct FakeWin *f, long x0, long y0, long x1, long y1) { if (f && (x0 < 0 || y0 < 0 || x1 >= f->w.Width || y1 >= f->w.Height || x1 < x0 || y1 < y0)) {
+  if (outside++ < 5) printf("    outside: %ld,%ld - %ld,%ld of %d x %d\n", x0, y0, x1, y1, f->w.Width, f->w.Height); } }
+void Move(struct RastPort *r, LONG x, LONG y) { struct FakeWin *f = on(r); if (f) { f->x = x; f->y = y; } }
+LONG Text(struct RastPort *r, STRPTR s, ULONG n) { struct FakeWin *f = on(r); if (f) { inside(f, f->x, f->y - 6, f->x + 8 * (long)n - 1, f->y + 1); f->x += 8 * n; } return 0; }
+void RectFill(struct RastPort *r, LONG a, LONG b, LONG c, LONG d) { inside(on(r), a, b, c, d); }
+static void screen(struct FakeScreen *f, int w, int h) { memset(f, 0, sizeof *f); f->s.Width = w; f->s.Height = h; f->s.BarHeight = 10; f->s.WBorTop = 2; f->s.WBorBottom = 2; f->s.Font = &font8; f->s.BitMap.Depth = 2; f->open = 1; }
+struct Window *OpenWindow(struct NewWindow *n) { struct FakeWin *f = &fake[nFake++ % 8]; struct FakeScreen *s = n->Type == CUSTOMSCREEN ? &ownOne : &wbScreen;
+  if (!s->open) return NULL;
+  memset(f, 0, sizeof *f); f->open = 1; f->flags = n->Flags; f->w.LeftEdge = n->LeftEdge; f->w.TopEdge = n->TopEdge; f->w.Width = n->Width; f->w.Height = n->Height; f->w.RPort = &f->rp; f->w.UserPort = &f->port; f->w.WScreen = &s->s;
+  f->w.BorderLeft = f->w.BorderRight = 4; f->w.BorderTop = 11; f->w.BorderBottom = n->Flags & WFLG_SIZEGADGET ? 10 : 2;
+  if (n->Flags & WFLG_BORDERLESS) f->w.BorderLeft = f->w.BorderTop = 0;
+  if (n->LeftEdge < 0 || n->TopEdge < 0 || n->LeftEdge + n->Width > s->s.Width || n->TopEdge + n->Height > s->s.Height) { printf("    a window off the screen: %d,%d %d x %d\n", n->LeftEdge, n->TopEdge, n->Width, n->Height); outside++; return NULL; }
+  return &f->w; }
+struct Window *OpenWindowTagList(struct NewWindow *n, struct TagItem *t) { return OpenWindow(n); }
+void CloseWindow(struct Window *w) { struct FakeWin *f = (struct FakeWin *)w; if (!f->open || f->strip) { puts("    closed twice, or with its menu"); outside++; } f->open = 0; }
+static int windows(void) { int i, n = 0; for (i = 0; i < 8; i++) n += fake[i].open; return n; }
+struct Screen *OpenScreen(struct NewScreen *n) { return NULL; }
+struct Screen *OpenScreenTagList(struct NewScreen *n, struct TagItem *t) { long w = 0, h = 0, id = 0; if (noOwn) return NULL;
+  for (; t->ti_Tag; t++) if (t->ti_Tag == SA_Width) w = t->ti_Data; else if (t->ti_Tag == SA_Height) h = t->ti_Data; else if (t->ti_Tag == SA_DisplayID) id = t->ti_Data;
+  screen(&ownOne, w, h); ownOne.id = id; return &ownOne.s; }
+BOOL CloseScreen(struct Screen *s) { int i; for (i = 0; i < 8; i++) if (fake[i].open && fake[i].w.WScreen == s) return 0; ((struct FakeScreen *)s)->open = 0; return 1; }
+/* the modes: one of no monitor in particular, a small one, HAM, and two that will do */
+static const struct { ULONG id; int w, h; ULONG f; const char *n; } dm[5] = { { 0x8000, 640, 256, 0, "default" }, { 0x21000, 320, 256, 0, "PAL:Low Res" },
+  { 0x29800, 640, 256, 8, "PAL:High Res HAM" }, { 0x29000, 640, 256, 0, "PAL:High Res" }, { 0x50001000, 1024, 768, 0, "RTG:1024x768" } };
+ULONG NextDisplayInfo(ULONG id) { int i; for (i = 0; i < 5; i++) if (dm[i].id == id) return i < 4 ? dm[i + 1].id : (ULONG)INVALID_ID; return dm[0].id; }
+ULONG GetDisplayInfoData(APTR h, UBYTE *b, ULONG n, ULONG t, ULONG id) { int i; for (i = 0; dm[i].id != id; i++) ; memset(b, 0, n);
+  if (t == DTAG_DISP) ((struct DisplayInfo *)b)->PropertyFlags = dm[i].f;
+  else if (t == DTAG_DIMS) { ((struct DimensionInfo *)b)->MaxDepth = 8; ((struct DimensionInfo *)b)->Nominal.MaxX = dm[i].w - 1; ((struct DimensionInfo *)b)->Nominal.MaxY = dm[i].h - 1; }
+  else strcpy((char *)b, dm[i].n); return n; }
+LONG GetVPModeID(struct ViewPort *v) { return 0x29000; } void Delay(LONG t) {}
+BOOL SetMenuStrip(struct Window *w, struct Menu *m) { ((struct FakeWin *)w)->strip = m; return 1; } void ClearMenuStrip(struct Window *w) { ((struct FakeWin *)w)->strip = NULL; }
+struct MenuItem *ItemAddress(struct Menu *m, ULONG n) { struct MenuItem *i; long k; for (k = n & 31; k > 0; k--) m = m->NextMenu; for (i = m->FirstItem, k = n >> 5 & 63; k > 0; k--) i = i->NextItem; return i; }
+LONG IntuiTextLength(struct IntuiText *t) { return 8 * (long)strlen((char *)t->IText); } BOOL WindowLimits(struct Window *w, LONG a, LONG b, ULONG c, ULONG d) { return 1; }
+static char appIcon[40]; static int appIcons = 0, noIcons = 0; static struct MsgPort *appPort;
+struct AppIcon *AddAppIconA(ULONG i, ULONG u, UBYTE *t, struct MsgPort *p, BPTR l, struct DiskObject *d, struct TagItem *g) { if (noIcons) return NULL; strcpy(appIcon, (char *)t); appIcons++; appPort = p; return (struct AppIcon *)appIcon; }
+BOOL RemoveAppIcon(struct AppIcon *i) { appIcons--; return 1; }
+struct DiskObject *GetDiskObject(STRPTR n) { return &anIcon; }
+static struct Message *display(struct MsgPort *p) { return atQueue < nQueue && queue[atQueue].port == p ? &queue[atQueue++].m.ExecMessage : NULL; }
+/* something the user does: a message for the window open now */
+static void does(ULONG cls, int code, int x, int y) { if (atQueue == nQueue) atQueue = nQueue = 0; memset(&queue[nQueue], 0, sizeof queue[0]);
+  queue[nQueue].port = win ? win->UserPort : tiny ? tiny->UserPort : appPort; queue[nQueue].m.Class = cls; queue[nQueue].m.Code = code; queue[nQueue].m.MouseX = x; queue[nQueue].m.MouseY = y; nQueue++; }
+static void picks(int act) { int i; for (i = 0; menuDef[i].act != act; i++) ; does(IDCMP_MENUPICK, menuDef[i].in | (i - (menuDef[i].in ? 6 : 0)) << 5, 0, 0); for (i = 0; i < MENU_ITEMS; i++) menuItem[i].NextSelect = MENUNULL; HandleEvents(FALSE); }
+static void resize(int w, int h) { win->Width = w; win->Height = h; does(IDCMP_NEWSIZE, 0, 0, 0); HandleEvents(FALSE); }
+/* what the user does while a list or a question is open: called where the program waits */
+static int choice = 0, seen[2], shrink = 0, hideIt = 0, waits = 0; static char seenRow[PICK_NAME];
+static ULONG user(void) {
+  if (++waits > 2000) { puts("  FAIL it waits for ever"); exit(1); }
+  if (!win) { if (hidden) does(0, 0, 0, 0); return 0; }
+  if (overlay == OV_PICK) { seen[0] = pickN; if (choice >= 0) strcpy(seenRow, pickList + choice * PICK_NAME);
+    if (choice < 0) does(IDCMP_MOUSEBUTTONS, SELECTDOWN, pickBX[2] + 2, pickBY + 2); else does(IDCMP_MOUSEBUTTONS, SELECTDOWN, ovX + 20, ovY + 2 * fh + 21 + choice * (fh + 2)); }
+  else if (overlay == OV_ASK) { if (shrink) { shrink = 0; win->Width = minW; win->Height = minH; does(IDCMP_NEWSIZE, 0, 0, 0); return 0; }
+    if (hideIt) { hideIt = 0; wantShow = D_HIDE; return 0; }
+    seen[1]++; does(IDCMP_MOUSEBUTTONS, SELECTDOWN, askBX[choice] + 2, askBY + 2); }
+  return 0; }
+static UWORD fakePens[12] = { 0, 1, 1, 2, 1, 3, 1, 0, 2, 1, 2, 1 }; static struct DrawInfo fakeInfo = { 12, fakePens };
+struct TextFont *OpenFont(struct TextAttr *t) { return &topaz8; } void CloseFont(struct TextFont *f) {} LONG SetFont(struct RastPort *r, struct TextFont *f) { return 0; }
 void SetWindowTitles(struct Window *w, UBYTE *a, UBYTE *b) {} void BeginRefresh(struct Window *w) {} void EndRefresh(struct Window *w, LONG l) {}
 BOOL AutoRequest(struct Window *w, struct IntuiText *a, struct IntuiText *b, struct IntuiText *c, ULONG d, ULONG e, ULONG f, ULONG g) { return 0; }
-LONG GetScreenData(APTR a, ULONG n, ULONG t, struct Screen *s) { return 0; } struct Screen *LockPubScreen(STRPTR n) { return NULL; } void UnlockPubScreen(STRPTR n, struct Screen *s) {}
-struct DrawInfo *GetScreenDrawInfo(struct Screen *s) { return NULL; } void FreeScreenDrawInfo(struct Screen *s, struct DrawInfo *d) {}
-APTR AllocAslRequest(ULONG t, struct TagItem *g) { return NULL; } void FreeAslRequest(APTR r) {} BOOL AslRequest(APTR r, struct TagItem *t) { return 0; }
+LONG GetScreenData(APTR a, ULONG n, ULONG t, struct Screen *s) { if (!wbScreen.open) return 0; memcpy(a, &wbScreen.s, n); return 1; } struct Screen *LockPubScreen(STRPTR n) { return wbScreen.open ? &wbScreen.s : NULL; } void UnlockPubScreen(STRPTR n, struct Screen *s) {}
+struct DrawInfo *GetScreenDrawInfo(struct Screen *s) { return &fakeInfo; } void FreeScreenDrawInfo(struct Screen *s, struct DrawInfo *d) {}
+static struct ScreenModeRequester aslMode; static int aslSays = 0;
+APTR AllocAslRequest(ULONG t, struct TagItem *g) { return t == ASL_ScreenModeRequest ? &aslMode : NULL; } void FreeAslRequest(APTR r) {} BOOL AslRequest(APTR r, struct TagItem *t) { return (BOOL)aslSays; }
 LONG RawKeyConvert(struct InputEvent *e, STRPTR b, LONG n, APTR k) { return 0; }
 
 /* ---- helpers for the scenarios ---- */
@@ -546,6 +607,67 @@ int main(int argc, char **argv) {
       if (rows > 12) { printf("    page %s: %d rows\n", pageName[i], rows); bad++; }
     }
     check("every page fits a 640 x 200 screen (12 rows)", bad == 0);
+  } else if (!strcmp(scenario, "show")) {
+    /* a window, all of the screen, a screen of its own, a small window, in the
+       background: before, during and after a run, on screens of three sizes */
+    static struct IntuitionBase ib; static struct GfxBase gb; static const int size[3][2] = { { 640, 200 }, { 640, 256 }, { 1024, 768 } };
+    int k, w, h; long l;
+    ib.LibNode.lib_Version = 40; IntuitionBase = &ib; gb.DefaultFont = &topaz8; gb.NormalDisplayRows = 256; GfxBase = &gb; timerPort = MakePort();
+#define FITS (outside == 0 && drew == 0)
+    for (k = 0; k < 3; k++) {
+      char what[160]; screen(&wbScreen, size[k][0], size[k][1]); prefShow = -1; prefWinPos[2] = prefSmallPos[2] = 0; smallWanted = FALSE;
+      sprintf(what, "%d x %d: ", size[k][0], size[k][1]); bad = !Show(); if (small || showAs != (k == 2 ? SH_WINDOW : SH_FULL)) bad++;
+      for (i = 0; i < P_COUNT; i++) { GoPage(i); FlushViews(); } if (!FITS) { printf("    %son opening\n", what); bad++; }
+      picks(M_WINDOW); if (!win || small || !sizable || showAs != SH_WINDOW || !FITS) { printf("    %sthe window to resize\n", what); bad++; }
+      for (h = minH; h <= size[k][1] - win->TopEdge; h += 7) for (w = minW; w <= size[k][0] - win->LeftEdge; w += 61) { resize(w, h); if (small != (w < fullW || h < fullH)) bad++; }
+      if (!FITS) { printf("    %sat some size\n", what); bad++; }
+      picks(M_WINDOW); picks(M_SMALL); if (!small || !FITS) { printf("    %sthe small one\n", what); bad++; }
+      picks(M_SMALL); if (small || !FITS) { printf("    %sback from the small one\n", what); bad++; }
+      picks(M_FULL); if (small || sizable || win->Width != size[k][0] || !FITS) { printf("    %sall of the screen\n", what); bad++; }
+      strcat(what, "every page, the window at any size, the small one, all of the screen"); check(what, bad == 0); bad = 0; CloseWin();
+    }
+    screen(&wbScreen, 640, 256); prefShow = SH_WINDOW; showAs = SH_WINDOW; smallWanted = FALSE; Show();
+    check("the menu: no Stop without a run, a tick at how it is shown", !(menuItem[0].Flags & ITEMENABLED) && (menuItem[6].Flags & CHECKED) && !(menuItem[7].Flags & CHECKED));
+    /* a screen of its own: the list comes first, with the modes that will do */
+    choice = 1; picks(M_OWN);
+    check("its own screen: the resolution is chosen first, from those big enough", seen[0] == 2 && !strncmp(seenRow, "RTG:1024x768 ", 13) && strstr(seenRow, "1024 x 768"));
+    check("...and it opens with that", ownOne.open && ownOne.id == 0x50001000 && win && win->WScreen == &ownOne.s && win->Width == 1024 && FITS && V(cyShow) == SH_OWN);
+    ShowTip("a tooltip", 100, 100); check("...tooltips too", tip && tip->WScreen == &ownOne.s); HideTip();
+    picks(M_WINDOW); check("back to a window: the screen is closed", !ownOne.open && win && win->WScreen == &wbScreen.s && windows() == 1);
+    seen[0] = 0; picks(M_OWN); check("the next time without asking", ownOne.open && !seen[0]);
+    choice = 0; picks(M_MODE); check("another resolution", seen[0] == 2 && ownOne.open && ownOne.id == 0x29000 && win->Height > 200 && FITS);
+    choice = -1; picks(M_MODE); check("...or not after all", ownOne.open && ownOne.id == 0x29000 && overlay == OV_NONE);
+    { static struct Library asl; asl.lib_Version = 39; AslBase = &asl; aslMode.sm_DisplayID = 0x50001000; aslMode.sm_DisplayDepth = 4; aslSays = 1; seen[0] = 0; picks(M_MODE);
+      check("2.1 and later: the system's own requester", !seen[0] && ownOne.id == 0x50001000 && ownOne.s.Width == 1024 && ownOne.s.Height == 768 && prefScreen[3] == 4 && FITS); aslSays = 0; picks(M_MODE); check("...and its Cancel", ownOne.open && ownOne.id == 0x50001000); AslBase = NULL; }
+    noOwn = 1; picks(M_WINDOW); picks(M_OWN); check("a mode that is not there any more: on the Workbench, and it says so", win && win->WScreen == &wbScreen.s && showAs == SH_FULL && strstr(statusText, "another resolution") && FITS); noOwn = 0;
+    /* a run, in the background */
+    picks(M_WINDOW); DoAction(ID_START); check("a run: Stop can be chosen in the menu", runState == 1 && (menuItem[0].Flags & ITEMENABLED));
+    DoAction(ID_HIDE); HandleEvents(FALSE);
+    check("in the background: no window, an icon that says so", !win && hidden && appIcons == 1 && !strcmp(appIcon, "whdsync: working") && windows() == 0);
+    drew = 0; out("[2/5] Downloading - x\r\n"); RunTick(); HandleEvents(FALSE); check("...the run goes on, and nothing is drawn", runState == 1 && drew == 0 && said("[2/5]"));
+    does(0, 0, 0, 0); HandleEvents(FALSE); check("a double click on the icon: the window is back, the icon gone", win && !hidden && appIcons == 0 && FITS);
+    noIcons = 1; DoAction(ID_HIDE); HandleEvents(FALSE); check("where there are no icons: a very small window", !win && hidden && tiny && windows() == 1 && FITS);
+    does(IDCMP_MOUSEBUTTONS, SELECTDOWN, 100, 20); HandleEvents(FALSE); check("...a click in it brings the other back", win && !hidden && !tiny && windows() == 1); noIcons = 0;
+    choice = 0; picks(M_OWN); DoAction(ID_HIDE); HandleEvents(FALSE); check("from its own screen: that is closed meanwhile", hidden && !ownOne.open);
+    out(RC_SENTINEL "0\r\n"); over(); HandleEvents(FALSE); check("the run is over: the icon says so", hidden && appIcons == 1 && !strcmp(appIcon, "whdsync: finished"));
+    choice = 0; seen[1] = 0; l = Ask("_Yes|_No", "A question"); check("a question brings it back, on the screen it was on", l == 1 && seen[1] == 1 && win && !hidden && appIcons == 0 && ownOne.open && FITS);
+    /* questions in windows that are too small, or made so */
+    picks(M_WINDOW); picks(M_SMALL); seen[1] = 0; l = Ask("_Yes|_No", "A question of\ntwo lines"); check("a question in the small window: it grows for it, and is small again", l == 1 && seen[1] == 1 && small && FITS);
+    picks(M_SMALL); shrink = 1; l = Ask("_Yes|_No", "A question"); check("...or is made small meanwhile", l == 1 && !shrink && FITS && windows() == 1);
+    choice = 1; hideIt = 1; l = Ask("_Yes|_No", "A question"); check("...or put in the background: the icon says there is one", l == 0 && !hideIt && win && !hidden && !strcmp(appIcon, "whdsync: a question") && FITS);
+    /* remembered */
+    resize(fullW + 0, fullH + 9); win->LeftEdge = 1; win->TopEdge = 20; choice = 0;
+    check("the choice, places and resolution are kept", SavePrefs() && (memset(prefWinPos, 0, sizeof prefWinPos), memset(prefScreen, 0, sizeof prefScreen), prefShow = -1, LoadPrefs(), prefShow == SH_WINDOW && prefWinPos[1] == 20 && prefWinPos[2] == fullW && prefSmallPos[2] > 0 && prefScreen[0] == 0x50001000 && prefScreen[3] == 4));
+    picks(M_WINDOW); check("...and used", win->TopEdge == 20 && win->Height == fullH + 9 && !small);
+    /* emptying the Output page */
+    for (i = 0; i < 40; i++) AddLog("from the run before"); GoPage(P_OUT);
+    DoAction(ID_START); check("Start empties the Output page first", runState == 1 && !said("from the run before") && nLog < 10); over();
+    AddLog("from the run before"); SetV(chkClear, 0); DoAction(ID_START); for (i = bad = 0; i < nLog; i++) if (strstr(L(i), "from the run before")) bad = 1; check("...unless that is switched off", bad); over();
+    picks(M_CLEAR); check("...and the menu does it at any time", nLog == 0);
+    /* a narrower page breaks the lines made on a wide one again */
+    CloseWin(); screen(&wbScreen, 1024, 768); picks(M_NONE); prefWinPos[2] = 0; Show(); picks(M_FULL); ClearLog(); AddLog("one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen"); i = nLog;
+    picks(M_WINDOW); check("lines too long for a narrower page are broken again", i == 1 && nLog == 2 && (int)strlen(L(0)) <= LogCols() && FITS);
+    does(IDCMP_CLOSEWINDOW, 0, 0, 0); HandleEvents(FALSE); check("the close gadget", wantQuit); picks(M_HIDE); CloseWin(); EndHide(); check("everything is closed at the end", windows() == 0 && !ownOne.open && appIcons == 0);
   } else { printf("  FAIL no such scenario: %s\n", scenario); fails++; }
   check("nothing is drawn while there is no window", drew == 0);
   return fails ? 1 : 0;

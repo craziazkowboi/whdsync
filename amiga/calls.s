@@ -14,6 +14,22 @@ AbortIO:			| exec.library, -480
 	movem.l (%sp)+,%a6
 	rts
 
+	.globl AddAppIconA
+AddAppIconA:			| wb.library, -60
+	movem.l %a2/%a3/%a6/%d7,-(%sp)
+	move.l 20(%sp),%d0
+	move.l 24(%sp),%d1
+	move.l 28(%sp),%a0
+	move.l 32(%sp),%a1
+	move.l 36(%sp),%a2
+	move.l 40(%sp),%a3
+	move.l 44(%sp),%d7
+	move.l WorkbenchBase,%a6
+	jsr -60(%a6)
+	move.l %d0,%a0
+	movem.l (%sp)+,%a2/%a3/%a6/%d7
+	rts
+
 	.globl AllocAslRequest
 AllocAslRequest:			| asl.library, -48
 	movem.l %a6,-(%sp)
@@ -94,6 +110,16 @@ CheckIO:			| exec.library, -468
 	movem.l (%sp)+,%a6
 	rts
 
+	.globl ClearMenuStrip
+ClearMenuStrip:			| intuition.library, -54
+	movem.l %a6,-(%sp)
+	move.l 8(%sp),%a0
+	move.l IntuitionBase,%a6
+	jsr -54(%a6)
+	move.l %d0,%a0
+	movem.l (%sp)+,%a6
+	rts
+
 	.globl Close
 Close:			| dos.library, -36
 	movem.l %a6,-(%sp)
@@ -130,6 +156,16 @@ CloseLibrary:			| exec.library, -414
 	move.l 8(%sp),%a1
 	move.l SysBase,%a6
 	jsr -414(%a6)
+	move.l %d0,%a0
+	movem.l (%sp)+,%a6
+	rts
+
+	.globl CloseScreen
+CloseScreen:			| intuition.library, -66
+	movem.l %a6,-(%sp)
+	move.l 8(%sp),%a0
+	move.l IntuitionBase,%a6
+	jsr -66(%a6)
 	move.l %d0,%a0
 	movem.l (%sp)+,%a6
 	rts
@@ -193,6 +229,16 @@ DateStamp:			| dos.library, -192
 	move.l 8(%sp),%d1
 	move.l DOSBase,%a6
 	jsr -192(%a6)
+	move.l %d0,%a0
+	movem.l (%sp)+,%a6
+	rts
+
+	.globl Delay
+Delay:			| dos.library, -198
+	movem.l %a6,-(%sp)
+	move.l 8(%sp),%d1
+	move.l DOSBase,%a6
+	jsr -198(%a6)
 	move.l %d0,%a0
 	movem.l (%sp)+,%a6
 	rts
@@ -353,6 +399,30 @@ GetDefDiskObject:			| icon.library, -120
 	movem.l (%sp)+,%a6
 	rts
 
+	.globl GetDiskObject
+GetDiskObject:			| icon.library, -78
+	movem.l %a6,-(%sp)
+	move.l 8(%sp),%a0
+	move.l IconBase,%a6
+	jsr -78(%a6)
+	move.l %d0,%a0
+	movem.l (%sp)+,%a6
+	rts
+
+	.globl GetDisplayInfoData
+GetDisplayInfoData:			| graphics.library, -756
+	movem.l %a6/%d2,-(%sp)
+	move.l 12(%sp),%a0
+	move.l 16(%sp),%a1
+	move.l 20(%sp),%d0
+	move.l 24(%sp),%d1
+	move.l 28(%sp),%d2
+	move.l GfxBase,%a6
+	jsr -756(%a6)
+	move.l %d0,%a0
+	movem.l (%sp)+,%a6/%d2
+	rts
+
 	.globl GetMsg
 GetMsg:			| exec.library, -372
 	movem.l %a6,-(%sp)
@@ -386,11 +456,42 @@ GetScreenDrawInfo:			| intuition.library, -690
 	movem.l (%sp)+,%a6
 	rts
 
+	.globl GetVPModeID
+GetVPModeID:			| graphics.library, -792
+	movem.l %a6,-(%sp)
+	move.l 8(%sp),%a0
+	move.l GfxBase,%a6
+	jsr -792(%a6)
+	move.l %d0,%a0
+	movem.l (%sp)+,%a6
+	rts
+
+	.globl IntuiTextLength
+IntuiTextLength:			| intuition.library, -330
+	movem.l %a6,-(%sp)
+	move.l 8(%sp),%a0
+	move.l IntuitionBase,%a6
+	jsr -330(%a6)
+	move.l %d0,%a0
+	movem.l (%sp)+,%a6
+	rts
+
 	.globl IoErr
 IoErr:			| dos.library, -132
 	movem.l %a6,-(%sp)
 	move.l DOSBase,%a6
 	jsr -132(%a6)
+	move.l %d0,%a0
+	movem.l (%sp)+,%a6
+	rts
+
+	.globl ItemAddress
+ItemAddress:			| intuition.library, -144
+	movem.l %a6,-(%sp)
+	move.l 8(%sp),%a0
+	move.l 12(%sp),%d0
+	move.l IntuitionBase,%a6
+	jsr -144(%a6)
 	move.l %d0,%a0
 	movem.l (%sp)+,%a6
 	rts
@@ -424,6 +525,16 @@ Move:			| graphics.library, -240
 	move.l 16(%sp),%d1
 	move.l GfxBase,%a6
 	jsr -240(%a6)
+	move.l %d0,%a0
+	movem.l (%sp)+,%a6
+	rts
+
+	.globl NextDisplayInfo
+NextDisplayInfo:			| graphics.library, -732
+	movem.l %a6,-(%sp)
+	move.l 8(%sp),%d0
+	move.l GfxBase,%a6
+	jsr -732(%a6)
 	move.l %d0,%a0
 	movem.l (%sp)+,%a6
 	rts
@@ -469,6 +580,27 @@ OpenLibrary:			| exec.library, -552
 	move.l 12(%sp),%d0
 	move.l SysBase,%a6
 	jsr -552(%a6)
+	move.l %d0,%a0
+	movem.l (%sp)+,%a6
+	rts
+
+	.globl OpenScreen
+OpenScreen:			| intuition.library, -198
+	movem.l %a6,-(%sp)
+	move.l 8(%sp),%a0
+	move.l IntuitionBase,%a6
+	jsr -198(%a6)
+	move.l %d0,%a0
+	movem.l (%sp)+,%a6
+	rts
+
+	.globl OpenScreenTagList
+OpenScreenTagList:			| intuition.library, -612
+	movem.l %a6,-(%sp)
+	move.l 8(%sp),%a0
+	move.l 12(%sp),%a1
+	move.l IntuitionBase,%a6
+	jsr -612(%a6)
 	move.l %d0,%a0
 	movem.l (%sp)+,%a6
 	rts
@@ -574,6 +706,16 @@ RectFill:			| graphics.library, -306
 	movem.l (%sp)+,%a6/%d2/%d3
 	rts
 
+	.globl RemoveAppIcon
+RemoveAppIcon:			| wb.library, -66
+	movem.l %a6,-(%sp)
+	move.l 8(%sp),%a0
+	move.l WorkbenchBase,%a6
+	jsr -66(%a6)
+	move.l %d0,%a0
+	movem.l (%sp)+,%a6
+	rts
+
 	.globl Rename
 Rename:			| dos.library, -78
 	movem.l %a6/%d2,-(%sp)
@@ -667,6 +809,17 @@ SetFont:			| graphics.library, -66
 	move.l 12(%sp),%a0
 	move.l GfxBase,%a6
 	jsr -66(%a6)
+	move.l %d0,%a0
+	movem.l (%sp)+,%a6
+	rts
+
+	.globl SetMenuStrip
+SetMenuStrip:			| intuition.library, -264
+	movem.l %a6,-(%sp)
+	move.l 8(%sp),%a0
+	move.l 12(%sp),%a1
+	move.l IntuitionBase,%a6
+	jsr -264(%a6)
 	move.l %d0,%a0
 	movem.l (%sp)+,%a6
 	rts
@@ -777,6 +930,20 @@ WaitPort:			| exec.library, -384
 	jsr -384(%a6)
 	move.l %d0,%a0
 	movem.l (%sp)+,%a6
+	rts
+
+	.globl WindowLimits
+WindowLimits:			| intuition.library, -318
+	movem.l %a6/%d2/%d3,-(%sp)
+	move.l 16(%sp),%a0
+	move.l 20(%sp),%d0
+	move.l 24(%sp),%d1
+	move.l 28(%sp),%d2
+	move.l 32(%sp),%d3
+	move.l IntuitionBase,%a6
+	jsr -318(%a6)
+	move.l %d0,%a0
+	movem.l (%sp)+,%a6/%d2/%d3
 	rts
 
 	.globl Write

@@ -16,7 +16,7 @@ downloads/            →  extract  →  artwork  →  sort  →  build/retro_ag
 - **On a Mac or a Linux computer** (a Raspberry Pi, a Pi Zero 2 W included), you run it from a terminal, and copy the finished collection to your Amiga.
 - **Safe by design.** It never deletes a collection until its replacement is ready, never overwrites artwork you changed yourself, and stops rather than guessing.
 - **Looks after itself.** A tool that is missing is installed before a run needs it, and a run nobody is watching never stops to wait for an answer.
-- **Tested.** 1009 automated tests plus 256 option checks, run offline on every change. GitHub Actions runs them on Ubuntu and on macOS (bash 3.2), with ShellCheck.
+- **Tested.** 1017 automated tests plus 256 option checks, run offline on every change. GitHub Actions runs them on Ubuntu and on macOS (bash 3.2), with ShellCheck.
 
 ---
 
@@ -119,9 +119,9 @@ whdsync has two parts, and they live on two different computers:
 
 With an [A314](https://github.com/niklasekstrom/a314) bridge, the Pi inside your Amiga does the downloading and building while you drive it from Workbench, in a window of its own: **A314RetroplayGUI**.
 
-| Workbench 2.0 and later | Workbench 1.3 |
-|---|---|
-| ![A run, on Workbench 2 and later](docs/amiga-window-20.png) | ![A copy, in Workbench 1.3 colours](docs/amiga-window-13.png) |
+| Workbench 2.0 and later | Workbench 1.3 | The small window |
+|---|---|---|
+| ![A run, on Workbench 2 and later](docs/amiga-window-20.png) | ![The first page, in Workbench 1.3 colours](docs/amiga-window-13.png) | ![A run in the small window, with the Workbench free](docs/amiga-window-small.png) |
 
 ### You don't need to know Linux
 
@@ -186,8 +186,8 @@ The A314 software shows the folder `/home/pi/a314shared` as the drive unless you
 | Copy | The same choices about copying, with every folder that can be left out |
 | Server | The answer of **Check server** — can the download server be reached, does it let you in, and if not, why not and what to do — and the settings for it: addresses, folder, attempts, how long to wait, pause between files |
 | Tools | Mount Pi, check set-up, check server, install what's missing, status, artwork status, fetch newer artwork, what failed, try those again, where the space went, is there a new release, test notification, clear a stale lock, check name length, save the output to a file |
-| Set-up | How this Amiga reaches the Pi: its drive, your folder on it, and **Mount Pi** |
-| Output | What the Pi says, as it happens |
+| Set-up | How this Amiga reaches the Pi: its drive, your folder on it, and **Mount Pi**; and where whdsync shows itself |
+| Output | What the Pi says, as it happens. **Clear at each start** empties the page when you press Start or Copy now |
 | Help | A short guide |
 
 Tick **Advanced** at the bottom left for the rest. The Build page then makes way for **Task** (every task `start.sh` has, and every option for it; what a task doesn't use is greyed out) and **This run** (filesystem, artwork order, jobs and so on, for one run only), and there are pages for the settings: **Collections**, **Artwork**, **Downloads**, **Server**, **System** and **Copy**.
@@ -195,6 +195,25 @@ Tick **Advanced** at the bottom left for the rest. The Build page then makes way
 **Check server** is one of the buttons at the bottom of the window, so it is always at hand. It runs `start.sh --check-server`, downloads nothing, and shows the answer on the Server page. **Check set-up** (`doctor.sh`) asks the same question as part of its round.
 
 **Stop** stops the run on the Pi itself, the way Ctrl-C does: it finishes tidily first, and the next run carries on from there. Press it again to cut the run off; five seconds later the buttons are back, whatever the Pi or its `pi` command is doing. Closing the window during a run asks first, and then stops the run too; that always works as well.
+
+<a id="in-the-background"></a>**Using the Amiga while it works.** Press **Hide**, and whdsync becomes an icon on the Workbench while the run or the copy goes on. The icon says what is going on: *working*, *copying*, *finished*. Double-click it and the window is back. If there is something to ask, the window comes back by itself, without taking the keyboard from what you are typing. On Workbench 1.3, which has no such icons, or without a Workbench, it is a very small window with the progress in it: click inside it. Closing the window is something else: that ends whdsync, and stops the run.
+
+**The menu.** Hold the right mouse button, and look at the top of the screen:
+
+| Menu | | |
+|---|---|---|
+| whdsync | **Stop** | As the button |
+| | **Run in the background** | As **Hide** |
+| | **Clear the output**, **Help**, **Quit** | |
+| Window | **Window you can resize** | On the Workbench, with a size gadget, so that you can see and use what is around it |
+| | **Whole Workbench screen** | As large as the screen |
+| | **Screen of its own** | On a screen of its own, next to the Workbench. The first time you choose the resolution |
+| | **Resolution of own screen...** | Another one. At least 640 × 200 |
+| | **Small window: output only** | The end of the output, the progress, and Stop, in a corner of the Workbench. **Bigger** brings the rest back |
+
+You can also just drag the window smaller: when the pages don't fit any more, it shows the output instead. You can change all this during a run. The choice, the places of the windows and the resolution are remembered; the choice is on the Set-up page too, at **Show whdsync in**.
+
+**A clean Output page.** Start and Copy now first empty the Output page, so that nothing of an earlier run, one that was stopped for instance, is mixed up with the new one. To keep what earlier runs said, untick **Clear at each start** at the top of that page. A copy that follows a build by itself doesn't empty it. The Pi's own logs in `logs/` are not touched.
 
 If a run ever seems to go on without the window, end it from any Shell on the Amiga, or on the Pi itself:
 
@@ -553,7 +572,7 @@ or run the script yourself without `--apply`: `python3 amiga_names.py build/retr
 Once a day, a run will tell you if a newer release exists:
 
 ```
- A newer release is available: 1.0   (you are running 0.9.8)
+ A newer release is available: 1.0   (you are running 0.9.9)
  Nothing has been downloaded - have a look and decide yourself:
    https://github.com/craziazkowboi/whdsync/releases
 ```
@@ -870,7 +889,7 @@ takes the same lock a build does, so they cannot clash with a nightly run.
 ## For developers
 
 ```bash
-tests/run_tests.sh                    # 1009 tests, no network needed
+tests/run_tests.sh                    # 1017 tests, no network needed
 tests/option_matrix.sh                # 256 runs: every option of every script
 MATRIX_SECTIONS="1 2" tests/option_matrix.sh    # just some sections
 ```

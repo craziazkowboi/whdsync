@@ -86,6 +86,7 @@
 #include <dos/dostags.h>
 #include <graphics/gfxbase.h>
 #include <graphics/gfxmacros.h>
+#include <graphics/displayinfo.h>
 #include <graphics/rastport.h>
 #include <graphics/text.h>
 #include <intuition/intuition.h>
@@ -102,15 +103,17 @@
 #include <proto/graphics.h>
 #include <proto/console.h>
 #include <proto/asl.h>
+#include <proto/wb.h>
 /* icon.library: its own header brings in too much of datatypes.library */
+struct DiskObject *GetDiskObject(STRPTR name);
 struct DiskObject *GetDefDiskObject(LONG type);
 LONG PutDiskObject(STRPTR name, struct DiskObject *icon);
 void FreeDiskObject(struct DiskObject *icon);
 
 #include <string.h>
 
-#define APP_RELEASE  "0.9.8"
-const char versionTag[] = "$VER: A314RetroplayGUI 0.9.8 (26.12.2026)";
+#define APP_RELEASE  "0.9.9"
+const char versionTag[] = "$VER: A314RetroplayGUI 0.9.9 (26.12.2026)";
 
 /* Room for the ASL requester and a deep drawer walk. SAS/C and libnix read
    this; the icon asks for the same from Workbench. */
@@ -131,6 +134,8 @@ long __stack = 16384;
 #define N_PREFS    "A314RetroplayGUI.prefs"
 #define N_COPYLOG  "A314RetroplayGUI_copylog.txt"
 #define N_OUTPUT   "A314RetroplayGUI_output.txt"
+#define N_PROGRAM  "A314RetroplayGUI"
+static char fProgram[40];
 static char fConf[PATH_SIZE], fConfNew[PATH_SIZE], fConfBak[PATH_SIZE], fPrefs[40], fCopyLog[48], fOutput[48];
 
 #define RC_SENTINEL   "@@whdsync-exit="
@@ -146,7 +151,7 @@ static char fConf[PATH_SIZE], fConfNew[PATH_SIZE], fConfBak[PATH_SIZE], fPrefs[4
 
 struct IntuitionBase *IntuitionBase = NULL;
 struct GfxBase *GfxBase = NULL;
-struct Library *AslBase = NULL, *IconBase = NULL;
+struct Library *AslBase = NULL, *IconBase = NULL, *WorkbenchBase = NULL;
 struct Device *ConsoleDevice = NULL;
 
 /* A second process of ours starts in ChildMain(), without the register SAS/C
@@ -501,6 +506,7 @@ static const char *const dirHelp[N_DIRS] = {
 static const char *const copyModeEntries[] = { "The latest new games only",
                                                "Full copy: the whole collection",
                                                "Update only what I already have", NULL };
+static const char *const showEntries[] = { "A window you can resize", "The whole Workbench screen", "A screen of its own", NULL };
 static const char *const removedEntries[] = { "Move them to whdsync_removed", "Delete them", NULL };
 
 /* One-off options on the Task page: which tasks each applies to. */
@@ -686,6 +692,7 @@ static BOOL Exists(const char *path)
 static void SetPaths(void)
 {
     const char *d = v36 ? "PROGDIR:" : "";
+    CopyStr(fProgram, d, sizeof fProgram); AppendStr(fProgram, N_PROGRAM, sizeof fProgram);
     CopyStr(fPrefs, d, sizeof fPrefs);     AppendStr(fPrefs, N_PREFS, sizeof fPrefs);
     CopyStr(fCopyLog, d, sizeof fCopyLog); AppendStr(fCopyLog, N_COPYLOG, sizeof fCopyLog);
     CopyStr(fOutput, d, sizeof fOutput);   AppendStr(fOutput, N_OUTPUT, sizeof fOutput);
@@ -700,6 +707,7 @@ enum { P_BUILD, P_TASK, P_RUN, P_COLL, P_ART, P_DL, P_SERVER, P_SYS, P_COPY,
        P_TOOLS, P_SETUP, P_OUT, P_HELP, P_COUNT };
 #define PB(p)      (1L << (p))
 #define PB_BAR     (1L << 30)          /* the row of buttons at the bottom */
+#define PB_SMALL   (1L << 29)          /* what a window too small for the pages has */
 
 enum { W_NOTE, W_CHECK, W_CHOICE, W_NUM, W_STR, W_BIG, W_BUTTON, W_PANEL, W_PREVIEW, W_VIEW };
 #define WF_OFF     1                   /* greyed out */
@@ -733,11 +741,14 @@ static struct Widget *slJobs, *strDest, *chkOpt[O_COUNT];
 static struct Widget *rdSimple, *txSimpleCmd, *txTaskCmd, *txRunCmd, *txConf;
 static struct Widget *strPiCmd, *strDrive, *strPiHome, *strPiScripts, *strBase, *strBuild, *cyCopyVariant, *cyCopyMode, *cyRemoved;
 static struct Widget *chkCopyAfter, *strCopyDest, *chkDir[N_DIRS];
-static struct Widget *btStart, *btStop, *btCopy, *btStatus, *btServer, *btSave;
+static struct Widget *btStart, *btStop, *btCopy, *btStatus, *btServer, *btHide, *btSave;
+static struct Widget *smStop, *smHide, *smBig, *cyShow, *chkClear;
 static struct Widget *vwOut, *vwHelp, *pnServer;
 
 static struct Window *win = NULL;
-static struct Screen *pubScreen = NULL;
+static struct Screen *pubScreen = NULL, *ownScreen = NULL;
+static BOOL small = FALSE;             /* the window is too small for the pages */
+static int fullW = 0, fullH = 0;       /* the least size that shows them */
 static struct TextFont *topaz = NULL;
 static int page = P_BUILD;
 static BOOL advanced = FALSE;
@@ -777,6 +788,11 @@ static void DoAction(int id);
 static void HideTip(void);
 static void SetStatus(const char *text);
 static BOOL HandleEvents(BOOL wait);
+static void DrawSmall(void);
+static void RewrapLog(void);
+static BOOL ComeBack(void);
+static void SmallWindow(BOOL on);
+static void KeepRoom(BOOL full);
 
 /* ------------------------------------------------------------ values */
 static long V(const struct Widget *w)          { return w ? w->val : 0; }
@@ -784,6 +800,7 @@ static const char *T(const struct Widget *w)   { return (w && w->buf) ? w->buf :
 
 static BOOL OnPage(const struct Widget *w)
 {
+    if (small) return (w->pages & PB_SMALL) ? TRUE : FALSE;
     if (w->pages & PB_BAR) return TRUE;
     return (w->pages & PB(page)) ? TRUE : FALSE;
 }
@@ -1308,36 +1325,70 @@ static void PlacePage(void)
     }
 }
 
+/* The height of the window with rows of r pixels, and with a heading or not */
+static int WindowHeight(int bars, int rows, int r, BOOL head)
+{
+    return bars + 2 + rows * r + (head ? fh + 8 : 0) + 3 + (fh + 6) + 2 + (fh + 5) + 1;
+}
+
+/* The tallest rows that fit a window of h pixels, a heading above them if there
+   is room. FALSE: not even the smallest rows do. */
+static BOOL FitRows(int bars, int h)
+{
+    int r;
+    for (r = fh + 8; r > fh + 4 && WindowHeight(bars, 12, r, TRUE) > h; r--) ;
+    headH = WindowHeight(bars, 12, r, TRUE) <= h ? fh + 8 : 0;
+    if (!headH) for (r = fh + 8; r > fh + 3 && WindowHeight(bars, 12, r, FALSE) > h; r--) ;
+    rowH = r;
+    ctlH = r - 2;
+    return WindowHeight(bars, 12, r, headH ? TRUE : FALSE) <= h ? TRUE : FALSE;
+}
+
+#define FULL_W (75 * fw + 30)          /* inside the borders */
+
 static void Layout(void)
 {
-    static const int share[6] = { 7, 6, 10, 8, 14, 15 };
-    struct Widget *bar[6];
+    static const int share[7] = { 7, 6, 10, 8, 14, 7, 15 };
+    struct Widget *bar[7];
+    int n = 7, bars = win->BorderTop + win->BorderBottom, hadW = conW;
     int ix = win->BorderLeft, iy = win->BorderTop, i, x, total = 0, room;
     int iw = win->Width - win->BorderLeft - win->BorderRight;
     int ih = win->Height - win->BorderTop - win->BorderBottom;
     int btnH = fh + 6;
 
+    fullW = FULL_W + win->BorderLeft + win->BorderRight;
+    fullH = WindowHeight(bars, 12, fh + 3, FALSE);
+    small = (!FitRows(bars, win->Height) || win->Width < fullW) ? TRUE : FALSE;
+    if (small) focus = NULL;
     statY = iy + ih - fh - 5;
     barY = statY - btnH - 2;
-    navX = ix + 4;
-    navY = iy + 2;
-    navW = 13 * fw + 10;
-    navH = barY - 3 - navY;
-    conX = navX + navW + 10;
-    conY = navY;
-    conW = ix + iw - 6 - conX;
-    conH = navH;
-    labW = 26 * fw;
-    PlacePage();
+    if (small) {
+        bar[0] = smStop; bar[1] = smHide; bar[2] = smBig;
+        n = 3;
+        navX = ix + 4;
+        navY = iy + 2;
+    } else {
+        navX = ix + 4;
+        navY = iy + 2;
+        navW = 13 * fw + 10;
+        navH = barY - 3 - navY;
+        conX = navX + navW + 10;
+        conY = navY;
+        conW = ix + iw - 6 - conX;
+        conH = navH;
+        labW = 26 * fw;
+        PlacePage();
+        if (hadW > conW) RewrapLog();
+        bar[0] = btStart; bar[1] = btStop; bar[2] = btCopy;
+        bar[3] = btStatus; bar[4] = btServer; bar[5] = btHide; bar[6] = btSave;
+    }
 
-    bar[0] = btStart; bar[1] = btStop; bar[2] = btCopy;
-    bar[3] = btStatus; bar[4] = btServer; bar[5] = btSave;
-    for (i = 0; i < 6; i++) total += share[i];
-    room = iw - 8 - 5 * 4;
-    for (i = 0, x = navX; i < 6; i++) {
+    for (i = 0; i < n; i++) total += small ? 1 : share[i];
+    room = iw - 8 - (n - 1) * 4;
+    for (i = 0, x = navX; i < n; i++) {
         bar[i]->x = x;
         bar[i]->y = barY;
-        bar[i]->w = i == 5 ? ix + iw - 4 - x : room * share[i] / total;
+        bar[i]->w = i == n - 1 ? ix + iw - 4 - x : room * (small ? 1 : share[i]) / total;
         bar[i]->h = btnH;
         x += bar[i]->w + 4;
     }
@@ -1347,7 +1398,7 @@ static void DrawPage(void)
 {
     static char title[80];
     int i;
-    if (!win) return;
+    if (!win || small) return;
     HideTip();
     PlacePage();
     Box(conX - 6, conY, conW + 8, conH + 1, pBack);
@@ -1369,6 +1420,7 @@ static void DrawAll(void)
 {
     int i, ix, iw;
     if (!win) return;
+    if (small) { DrawSmall(); return; }
     ix = win->BorderLeft;
     iw = win->Width - win->BorderLeft - win->BorderRight;
     Box(ix, win->BorderTop, iw, win->Height - win->BorderTop - win->BorderBottom, pBack);
@@ -1390,7 +1442,7 @@ static void GoPage(int p)
     held = NULL;
     page = p;
     if (!strncmp(statusText, "First time", 10)) SetStatus("Ready");
-    if (win && overlay == OV_NONE) { DrawNav(); DrawPage(); }
+    if (win && !small && overlay == OV_NONE) { DrawNav(); DrawPage(); }
 }
 
 /* ----------------------------------------------------- status and log */
@@ -1403,7 +1455,7 @@ static void SetStatus(const char *text)
 
 static int LogCols(void)
 {
-    int n = vwOut && win ? (conW - 26) / fw : 60;
+    int n = conW ? (conW - 26) / fw : 60;
     return n < 20 ? 20 : n;
 }
 
@@ -1457,16 +1509,85 @@ static void AddLog2(const char *a, const char *b)
 
 #define RULE "----------------------------------------------------------"
 
+/* The page has become narrower: the lines made before are broken again */
+static void RewrapLog(void)
+{
+    char **old;
+    int i, n = nLog;
+    if (!n || !(old = (char **)AllocMem((ULONG)n * sizeof *old, MEMF_PUBLIC))) return;
+    for (i = 0; i < n; i++) old[i] = logLine[i];
+    nLog = 0;
+    for (i = 0; i < n; i++) {
+        AddLog(old[i] + 1);
+        FreeMem(old[i], (ULONG)(UBYTE)old[i][0]);
+    }
+    FreeMem(old, (ULONG)n * sizeof *old);
+}
+
+/* A window too small for the pages shows the end of the output instead, with
+   three buttons and the status line. */
+static int TailPart(const char *s, int cols)
+{
+    int len = (int)strlen(s), brk;
+    if (len <= cols || !strncmp(s, "----", 4)) return len;     /* (a rule is just cut off) */
+    for (brk = cols; brk > cols / 2 && s[brk] != ' '; brk--) ;
+    return s[brk] == ' ' ? brk + 1 : cols;
+}
+
+static void DrawTail(void)
+{
+    char part[256];
+    int x = win->BorderLeft + 4, y = navY, w = win->Width - win->BorderLeft - win->BorderRight - 8;
+    int h = barY - 3 - y, rows = (h - 4) / (fh + 1), cols = (w - 10) / fw, i, need = 0, row = 0, skip, len;
+    Bevel(x, y, w, h, TRUE);
+    if (cols < 1) return;
+    for (i = nLog; i > 0 && need < rows; ) {
+        const char *s = logLine[--i] + 1;
+        do { need++; s += TailPart(s, cols); } while (*s);
+    }
+    skip = need > rows ? need - rows : 0;
+    for (; i < nLog; i++) {
+        const char *s = logLine[i] + 1;
+        do {
+            len = TailPart(s, cols);
+            CopyStr(part, s, len + 1);
+            if (skip > 0) skip--;
+            else TextPad(x + 5, y + 2 + row++ * (fh + 1), part, cols, pText, pBack);
+            s += len;
+        } while (*s);
+    }
+    for (; row < rows; row++) TextPad(x + 5, y + 2 + row * (fh + 1), "", cols, pText, pBack);
+}
+
+static void DrawSmall(void)
+{
+    int i;
+    Box(win->BorderLeft, win->BorderTop, win->Width - win->BorderLeft - win->BorderRight,
+        win->Height - win->BorderTop - win->BorderBottom, pBack);
+    DrawTail();
+    for (i = 0; i < nwid; i++) if (wid[i].pages & PB_SMALL) DrawWidget(&wid[i]);
+    DrawStatusLine();
+    SetWindowTitles(win, (UBYTE *)"whdsync " APP_RELEASE, (UBYTE *)-1);
+}
+
 static void FlushViews(void)
 {
     if (!viewDirty) return;
     viewDirty = FALSE;
+    if (win && small) { if (overlay == OV_NONE) DrawTail(); return; }
     if (win && page == P_OUT && overlay == OV_NONE) DrawWidget(vwOut);
 }
 
 static void FreeLog(void)
 {
     while (nLog > 0) { nLog--; FreeMem(logLine[nLog], (ULONG)(UBYTE)logLine[nLog][0]); }
+}
+
+static void ClearLog(void)
+{
+    FreeLog();
+    logTop = 0;
+    logFollow = viewDirty = TRUE;
 }
 
 /* ----------------------------------------------------------- tooltips */
@@ -1509,7 +1630,8 @@ static void ShowTip(const char *text, int px, int py)
     nw.Type = CUSTOMSCREEN;
     nw.Screen = win->WScreen;
     if (!v36 || (win->WScreen->Flags & SCREENTYPE) == WBENCHSCREEN) nw.Type = WBENCHSCREEN;
-    if (v36) {
+    if (ownScreen) nw.Type = CUSTOMSCREEN;
+    if (v36 && !ownScreen) {
         struct TagItem tags[2];
         tags[0].ti_Tag = WA_PubScreen; tags[0].ti_Data = (ULONG)win->WScreen;
         tags[1].ti_Tag = TAG_DONE; tags[1].ti_Data = 0;
@@ -1543,7 +1665,7 @@ static void CloseOverlay(void)
     if (!win) return;
     if (was == OV_DROP) {
         DrawPage();
-        for (i = 0; i < nwid; i++) if (wid[i].pages & PB_BAR) DrawWidget(&wid[i]);
+        for (i = 0; i < nwid; i++) if (OnPage(&wid[i]) && (wid[i].pages & PB_BAR)) DrawWidget(&wid[i]);
         DrawStatus();
     } else {
         DrawAll();
@@ -1637,31 +1759,21 @@ static void DrawAsk(void)
     for (i = 0; i < askN; i++) DrawAskButton(i, FALSE);
 }
 
-/* Shows text with the buttons given as "_Yes|_No" and waits. The answer is
-   counted from 1, and the last button is 0. */
-static long Ask(const char *gadgets, const char *text)
+/* Where the question and its buttons are in the window as it is now */
+static void PlaceAsk(void)
 {
     const char *p, *e;
-    int lines = 1, wide = 0, n = 0, i, total = 0, x;
-    askText = text;
-    if (!win) return askUnseen;
-    if (overlay != OV_NONE) CloseOverlay();
-    HideTip();
-    held = NULL;
-    for (p = text; ; p = e + 1) {
+    int lines = 1, wide = 0, n, i, j, total = 0, x;
+    for (p = askText; ; p = e + 1) {
         for (e = p; *e && *e != '\n'; e++) ;
         if (e - p > wide) wide = (int)(e - p);
         if (!*e) break;
         lines++;
     }
-    for (p = gadgets, askN = 0; askN < 4; p = e + 1) {
-        for (e = p; *e && *e != '|'; e++) ;
-        CopyStr(askBtn[askN], p, (e - p) + 1 < 32 ? (int)(e - p) + 1 : 32);
-        for (n = 0, i = 0; askBtn[askN][i]; i++) if (askBtn[askN][i] != '_') n++;
-        askBW[askN] = n * fw + 24;
-        total += askBW[askN] + 8;
-        askN++;
-        if (!*e) break;
+    for (i = 0; i < askN; i++) {
+        for (n = 0, j = 0; askBtn[i][j]; j++) if (askBtn[i][j] != '_') n++;
+        askBW[i] = n * fw + 24;
+        total += askBW[i] + 8;
     }
     ovW = wide * fw + 28;
     if (total + 20 > ovW) ovW = total + 20;
@@ -1675,19 +1787,50 @@ static long Ask(const char *gadgets, const char *text)
         askBX[i] = i == askN - 1 ? ovX + ovW - 10 - askBW[i] : x;
         x += askBW[i] + 8;
     }
+}
+
+/* Shows text with the buttons given as "_Yes|_No" and waits. The answer is
+   counted from 1, and the last button is 0. In the background, or in a window
+   too small for it, whdsync first comes up in full. */
+static long Ask(const char *gadgets, const char *text)
+{
+    const char *p, *e;
+    BOOL wasSmall = FALSE;
+    int i;
+    askText = text;
+    if (!win) ComeBack();
+    if (!win) return askUnseen;
+    if (overlay != OV_NONE) CloseOverlay();
+    HideTip();
+    held = NULL;
+    if (small) { wasSmall = TRUE; SmallWindow(FALSE); }
+    if (!win) return askUnseen;
+    for (p = gadgets, askN = 0; askN < 4; p = e + 1) {
+        for (e = p; *e && *e != '|'; e++) ;
+        CopyStr(askBtn[askN], p, (e - p) + 1 < 32 ? (int)(e - p) + 1 : 32);
+        askN++;
+        if (!*e) break;
+    }
+    PlaceAsk();
     askAnswer = -1;
     ovSel = -1;
     overlay = OV_ASK;
+    KeepRoom(TRUE);
     DrawAsk();
     while (askAnswer < 0 && overlay == OV_ASK) HandleEvents(TRUE);
     CloseOverlay();
+    KeepRoom(FALSE);
+    if (wasSmall && win && !small) SmallWindow(TRUE);
     i = askAnswer < 0 ? askN - 1 : askAnswer;
     return i == askN - 1 ? 0 : i + 1;
 }
 
-/* --- choosing a drawer, where there is no ASL requester (1.3) --- */
+/* --- choosing a drawer, or a screen mode, where there is no ASL requester
+   for it (1.3; 2.x for the modes) --- */
 #define PICK_MAX  150
-#define PICK_NAME 32
+#define PICK_NAME 48
+static BOOL pickModes = FALSE;          /* it is a list of screen modes */
+static int pickMode = -1;               /* the one clicked */
 static char *pickList = NULL;           /* PICK_MAX names */
 static char pickPath[PATH_SIZE];
 static int pickN = 0, pickTop = 0, pickRows = 8, pickDone = 0;   /* 1 use it, 2 cancel */
@@ -1756,13 +1899,14 @@ static void DrawPick(BOOL all)
     int i, n = (ovW - 40) / fw;
     if (all) {
         OverlayBox();
-        TextAt(ovX + 10, ovY + 5, "Open a drawer by clicking its name, then \"Use this drawer\".", (ovW - 16) / fw, pText);
+        TextAt(ovX + 10, ovY + 5, pickModes ? "Click the resolution whdsync's own screen should have."
+               : "Open a drawer by clicking its name, then \"Use this drawer\".", (ovW - 16) / fw, pText);
         Bevel(ovX + 8, ovY + fh + 10, ovW - 16, fh + 4, TRUE);
         Bevel(ovX + 8, ovY + 2 * fh + 18, ovW - 16, pickRows * (fh + 2) + 4, TRUE);
-        for (i = 0; i < 3; i++)
+        for (i = pickModes ? 2 : 0; i < 3; i++)
             Button(pickBX[i], pickBY, pickBW[i], fh + 6, pickBtn[i], FALSE, (i == 0 && !pickPath[0]) ? TRUE : FALSE, NULL);
     }
-    TextPad(ovX + 14, ovY + fh + 12, pickPath[0] ? pickPath : "(choose a disk)", (ovW - 28) / fw, pHi, pBack);
+    TextPad(ovX + 14, ovY + fh + 12, pickPath[0] ? pickPath : pickModes ? "Name, and size in pixels" : "(choose a disk)", (ovW - 28) / fw, pHi, pBack);
     for (i = 0; i < pickRows; i++) {
         const char *s = pickTop + i < pickN ? pickList + (pickTop + i) * PICK_NAME : "";
         if (pickN == 0 && i == 0) s = pickPath[0] ? "(no drawers inside this one)" : "";
@@ -1777,6 +1921,7 @@ static void PickClick(int mx, int my)
     int i, y0 = ovY + 2 * fh + 20;
     for (i = 0; i < 3; i++)
         if (mx >= pickBX[i] && mx < pickBX[i] + pickBW[i] && my >= pickBY && my < pickBY + fh + 6) {
+            if (pickModes && i < 2) return;
             if (i == 0 && pickPath[0]) pickDone = 1;
             else if (i == 1) { PickUp(); DrawPick(TRUE); }
             else if (i == 2) pickDone = 2;
@@ -1791,7 +1936,9 @@ static void PickClick(int mx, int my)
         DrawPick(FALSE);
         return;
     }
-    if (pickTop + i < pickN) {
+    if (pickModes) {
+        if (pickTop + i < pickN) { pickMode = pickTop + i; pickDone = 1; }
+    } else if (pickTop + i < pickN) {
         static char next[PATH_SIZE];
         if (JoinPath(pickPath, pickList + (pickTop + i) * PICK_NAME, next, sizeof next)) {
             CopyStr(pickPath, next, sizeof pickPath);
@@ -1801,16 +1948,9 @@ static void PickClick(int mx, int my)
     }
 }
 
-static BOOL PickDrawerOwn(const char *start, char *out, int size)
+static void PlacePick(void)
 {
-    BPTR lock;
     int i, x;
-    pickList = (char *)AllocMem(PICK_MAX * PICK_NAME, MEMF_PUBLIC);
-    if (!pickList) return FALSE;
-    CopyStr(pickPath, start, sizeof pickPath);
-    lock = pickPath[0] ? Lock((STRPTR)pickPath, ACCESS_READ) : 0;
-    if (lock) UnLock(lock); else pickPath[0] = 0;
-    PickRead();
     ovW = 62 * fw;
     if (ovW > win->Width - 20) ovW = win->Width - 20;
     ovH = win->Height - win->BorderTop - 20;
@@ -1825,14 +1965,50 @@ static BOOL PickDrawerOwn(const char *start, char *out, int size)
         pickBX[i] = i == 2 ? ovX + ovW - 8 - pickBW[i] : x;
         x += pickBW[i] + 8;
     }
+}
+
+/* Shows the list and waits. TRUE: something was chosen. */
+static BOOL PickRun(void)
+{
+    BOOL wasSmall = small;
+    if (small) SmallWindow(FALSE);
+    if (!win) return FALSE;
+    HideTip();
+    PlacePick();
     pickDone = 0;
     overlay = OV_PICK;
+    KeepRoom(TRUE);
     DrawPick(TRUE);
     while (!pickDone && overlay == OV_PICK) HandleEvents(TRUE);
     CloseOverlay();
+    KeepRoom(FALSE);
+    if (wasSmall && win && !small) SmallWindow(TRUE);
+    return pickDone == 1 ? TRUE : FALSE;
+}
+
+/* What was in front of the page, once more, after the window has changed */
+static void RedrawOverlay(void)
+{
+    if (!win || small) return;
+    if (overlay == OV_ASK) { PlaceAsk(); DrawAsk(); }
+    else if (overlay == OV_PICK) { PlacePick(); DrawPick(TRUE); }
+}
+
+static BOOL PickDrawerOwn(const char *start, char *out, int size)
+{
+    BPTR lock;
+    BOOL ok;
+    pickList = (char *)AllocMem(PICK_MAX * PICK_NAME, MEMF_PUBLIC);
+    if (!pickList) return FALSE;
+    CopyStr(pickPath, start, sizeof pickPath);
+    lock = pickPath[0] ? Lock((STRPTR)pickPath, ACCESS_READ) : 0;
+    if (lock) UnLock(lock); else pickPath[0] = 0;
+    PickRead();
+    pickModes = FALSE;
+    ok = PickRun();
     FreeMem(pickList, PICK_MAX * PICK_NAME);
     pickList = NULL;
-    if (pickDone != 1) return FALSE;
+    if (!ok) return FALSE;
     return CopyStr(out, pickPath, size);
 }
 
@@ -1931,7 +2107,7 @@ static void Click(int mx, int my, BOOL shift)
     struct Widget *w;
     int i;
     showFocus = FALSE;
-    if (mx >= navX && mx < navX + navW && my >= navY && my < navY + navH) {
+    if (!small && mx >= navX && mx < navX + navW && my >= navY && my < navY + navH) {
         i = (my - navY - 1) / NavRow();
         if (i < 12 && i < navCount) GoPage(navPage[i]);
         else if (i >= 12) DoAction(-1);
@@ -2073,7 +2249,7 @@ static BOOL HotKey(int ch)
 {
     int i, j;
     if (ch >= 'A' && ch <= 'Z') ch += 32;
-    if (ch == 'a') { DoAction(-1); return TRUE; }          /* Advanced */
+    if (ch == 'a' && !small) { DoAction(-1); return TRUE; }          /* Advanced */
     for (i = 0; i < nwid; i++) {
         const char *l = wid[i].label;
         if (wid[i].type != W_BUTTON || !OnPage(&wid[i]) || (wid[i].flags & WF_OFF)) continue;
@@ -2119,9 +2295,10 @@ static void Key(int code, int ch, UWORD qual)
     if (code == 0x5F) {                                                  /* Help */
         if (w && w->help) ShowTip(w->help, w->x + 30, w->y);
         else if (hover && hover->help) ShowTip(hover->help, win->MouseX, win->MouseY);
-        else GoPage(P_HELP);
+        else if (!small) GoPage(P_HELP);
         return;
     }
+    if (small && ((code >= 0x50 && code <= 0x59) || code == CURSORUP || code == CURSORDOWN)) return;
     if (code >= 0x50 && code <= 0x59) {                                  /* F1 to F10 */
         i = code - 0x50 + (shift ? 10 : 0);
         if (i < navCount) GoPage(navPage[i]);
@@ -2624,6 +2801,12 @@ static char prefBuild[PATH_SIZE]   = "";
 static char prefCopyDest[PATH_SIZE] = "";
 static long prefMode = 0, prefSimple = 0, prefCopyAfter = 0, prefCopyMode = 0, prefCopyVariant = 0, prefRemoved = 0;
 static BOOL prefsFound = FALSE;
+static long prefClear = 1;                    /* empty the Output page at each start */
+/* Where whdsync shows itself: -1 not chosen yet. The windows' places are left,
+   top, width and height, 0 wide when there is none yet; the screen's mode is
+   its ID, width, height and depth, 0 wide when none was chosen. */
+enum { SH_WINDOW, SH_FULL, SH_OWN };
+static long prefShow = -1, prefWinPos[4], prefSmallPos[4], prefScreen[4];
 
 static char prefCopySkip[80] = "";            /* folders not to copy */
 
@@ -2654,6 +2837,20 @@ static void SplitOldFolder(void)
     CopyStr(prefPiScripts, p ? p : "", sizeof prefPiScripts);
 }
 
+/* "10,20,300,120" */
+static void ReadFour(char *s, long *v)
+{
+    long got[4];
+    char *e;
+    int i;
+    for (i = 0; i < 4; i++, s = e) {
+        for (e = s; *e && *e != ','; e++) ;
+        if (*e) *e++ = 0;
+        if (!ParseLong(s, &got[i])) return;
+    }
+    for (i = 0; i < 4; i++) v[i] = got[i];
+}
+
 static void LoadPrefs(void)
 {
     BOOL hasHome = FALSE;
@@ -2676,8 +2873,13 @@ static void LoadPrefs(void)
         else if (!strcmp(line, "AMIGA_BUILD")) CopyStr(prefBuild, eq, PATH_SIZE);
         else if (!strcmp(line, "COPY_SKIP")) CopyStr(prefCopySkip, eq, sizeof prefCopySkip);
         else if (!strcmp(line, "COPY_DEST")) CopyStr(prefCopyDest, eq, PATH_SIZE);
+        else if (!strcmp(line, "WINDOW_PLACE")) ReadFour(eq, prefWinPos);
+        else if (!strcmp(line, "SMALL_PLACE")) ReadFour(eq, prefSmallPos);
+        else if (!strcmp(line, "SCREEN_MODE")) ReadFour(eq, prefScreen);
         else if (ParseLong(eq, &v)) {
-            if (!strcmp(line, "MODE")) prefMode = v ? 1 : 0;
+            if (!strcmp(line, "SHOW_AS")) prefShow = (v >= SH_WINDOW && v <= SH_OWN) ? v : -1;
+            else if (!strcmp(line, "CLEAR_OUTPUT")) prefClear = v ? 1 : 0;
+            else if (!strcmp(line, "MODE")) prefMode = v ? 1 : 0;
             else if (!strcmp(line, "SIMPLE")) prefSimple = (v >= 0 && v <= 3) ? v : 0;
             else if (!strcmp(line, "COPY_AFTER")) prefCopyAfter = v ? 1 : 0;
             else if (!strcmp(line, "COPY_MODE")) prefCopyMode = (v >= 0 && v <= 2) ? v : 0;
@@ -2719,12 +2921,28 @@ static BOOL PutPrefNum(BPTR fh, const char *key, long value)
     return PutPref(fh, key, num);
 }
 
+static BOOL PutPrefFour(BPTR fh, const char *key, const long *v)
+{
+    char text[60];
+    int i;
+    if (v[2] <= 0) return TRUE;                          /* there is none */
+    text[0] = 0;
+    for (i = 0; i < 4; i++) {
+        if (i) AppendStr(text, ",", sizeof text);
+        AppendNum(text, v[i], sizeof text);
+    }
+    return PutPref(fh, key, text);
+}
+
+static void KeepPlace(void);
+
 static BOOL SavePrefs(void)
 {
     BPTR fh = Open((STRPTR)fPrefs, MODE_NEWFILE);
     BOOL ok;
     int i;
     if (!fh) return FALSE;
+    KeepPlace();
     ok = PutPref(fh, "PI_COMMAND", T(strPiCmd));
     ok = PutPref(fh, "PI_DRIVE", T(strDrive)) && ok;
     ok = PutPref(fh, "PI_HOME", T(strPiHome)) && ok;
@@ -2745,6 +2963,11 @@ static BOOL SavePrefs(void)
     ok = PutPrefNum(fh, "COPY_MODE", V(cyCopyMode)) && ok;
     ok = PutPrefNum(fh, "COPY_REMOVED", V(cyRemoved)) && ok;
     ok = PutPrefNum(fh, "COPY_VARIANT", V(cyCopyVariant)) && ok;
+    ok = PutPrefNum(fh, "CLEAR_OUTPUT", V(chkClear)) && ok;
+    if (prefShow >= 0) ok = PutPrefNum(fh, "SHOW_AS", prefShow) && ok;
+    ok = PutPrefFour(fh, "WINDOW_PLACE", prefWinPos) && ok;
+    ok = PutPrefFour(fh, "SMALL_PLACE", prefSmallPos) && ok;
+    ok = PutPrefFour(fh, "SCREEN_MODE", prefScreen) && ok;
     if (!CloseOK(fh)) ok = FALSE;
     return ok;
 }
@@ -4927,9 +5150,20 @@ static void RunTick(void)
 /* Button actions                                                      */
 /* ================================================================== */
 enum { ID_ADVANCED = -1, ID_NONE = 0, ID_START, ID_STOP, ID_COPY, ID_STATUS, ID_SERVER, ID_SAVE, ID_LOG, ID_MOUNT, ID_NAMES,
+       ID_HIDE, ID_BIG, ID_MODE, ID_CLEAR,
        ID_TOOL = 20 };
 static BOOL wantQuit = FALSE;
 static void DoAction(int id);
+
+/* What was asked for, now that the drive or the length of names is settled.
+   What was said about that stays on the Output page. */
+static BOOL goingOn = FALSE;
+static void GoOn(int id)
+{
+    goingOn = TRUE;
+    DoAction(id);
+    goingOn = FALSE;
+}
 
 /* Settings changed but not saved: the run would not see them. */
 static BOOL OfferSaveFirst(void)
@@ -5235,7 +5469,7 @@ static void Mounted(const char *drive)
     AppendStr(text, " is mounted, and answers.", sizeof text);
     SetStatus(text);
     mountThen = 0;
-    if (then) DoAction(then);
+    if (then) GoOn(then);
 }
 
 /* A step has ended: what it found decides the next. */
@@ -5553,7 +5787,7 @@ static void NamesSettled(const char *what)
     SetStatus(text);
     CopyStr(namesDone, namesDrive, sizeof namesDone);
     namesThen = 0;
-    if (then) DoAction(then);
+    if (then) GoOn(then);
 }
 
 /* A step has ended. late: it did not, in time. */
@@ -5640,6 +5874,7 @@ static const char *const helpText[] = {
     "\1The buttons at the bottom",
     "Start         Does what the Build page (or the Task page,",
     "              in advanced) says.",
+    "Hide          Out of the way; the work goes on.",
     "Stop          Stops the run on the Pi, or a copy. A run",
     "              finishes tidily first; press Stop again to",
     "              cut it off. Five seconds later the buttons",
@@ -5662,6 +5897,29 @@ static const char *const helpText[] = {
     "              is not your doing. Try again later.",
     "no answer     The server, your router or the Pi's network",
     "              is down.",
+    "",
+    "\1Using the Amiga while it works",
+    "Hide, or \"Run in the background\" in the menu: whdsync",
+    "becomes an icon on the Workbench, and a run or a copy goes",
+    "on. Double-click the icon to have the window back. If",
+    "there is something to ask, it comes back by itself. (On",
+    "1.3 it is a small window with the progress; click in it.)",
+    "",
+    "\1The menu",
+    "Hold the right mouse button and look at the top of the",
+    "screen.",
+    "whdsync       Stop, run in the background, clear the",
+    "              output, Help, Quit.",
+    "Window        A window you can resize; the whole Workbench",
+    "              screen; or a screen of its own, for which",
+    "              you choose the resolution. It is remembered.",
+    "              Small window: only the output, the progress",
+    "              and Stop. Making the window small yourself",
+    "              does the same.",
+    "",
+    "\1The Output page",
+    "\"Clear at each start\": Start and Copy now empty it first.",
+    "Untick that to keep what earlier runs said.",
     "",
     "\1Settings",
     "The advanced pages Collections, Artwork, Downloads, Server",
@@ -6013,6 +6271,11 @@ static void BuildUI(void)
     AddButton(PB(P_TOOLS), 2, "Save this output", ID_LOG,
         "Writes the Output page to " N_OUTPUT "\nin this program's folder - useful when asking for help.");
 
+    AddButton(PB(P_TOOLS), 2, "Run in the background", ID_HIDE,
+        "whdsync becomes an icon on the Workbench (on 1.3 a small\nwindow); a run or a copy goes on. Double-click the icon,\nor click in that window, to have this one back.");
+    AddButton(PB(P_TOOLS), 2, "Resolution of own screen", ID_MODE,
+        "Choose the resolution, and show whdsync on a screen of\nits own.");
+
     /* ---- Set-up ---- */
     AddNote(PB(P_SETUP), 2, "How this Amiga reaches the Pi. The first two lines are its drive here, "
                             "and the folder on the Pi.");
@@ -6028,6 +6291,8 @@ static void BuildUI(void)
         "The whdsync folder as this Amiga sees it, for example\nPI0:whdsync. PROGDIR: means the drawer this program is in.");
     strBuild = AddStr(PB(P_SETUP), "Build folder, from here", prefBuild, PATH_SIZE - 1, WF_DRAWER,
         "The build folder as this Amiga sees it. Leave empty for\nbuild/ inside the whdsync folder.");
+    cyShow = AddChoice(PB(P_SETUP), "Show whdsync in", showEntries, prefShow < 0 ? SH_WINDOW : prefShow,
+        "Where whdsync shows itself. Also in the menu: hold the\nright mouse button, and look at the top of the screen.");
     AddNote(PB(P_SETUP), 2, "");
     txConf = &wid[nwid - 1];
     ShowConfNote();
@@ -6036,6 +6301,11 @@ static void BuildUI(void)
     AddButton(PB(P_SETUP), 3, "Check server", ID_TOOL + 1, tools[1].help);
 
     /* ---- Output and Help ---- */
+    chkClear = Add(W_CHECK, PB(P_OUT), "Clear at each start", "Start and Copy now first empty this page, so that nothing\nof an earlier run is left on it.");
+    chkClear->cols = 2;
+    chkClear->flags = WF_WIDE;
+    chkClear->val = prefClear;
+    AddButton(PB(P_OUT), 2, "Clear it now", ID_CLEAR, "Empties this page.");
     vwOut = Add(W_VIEW, PB(P_OUT), "", NULL);
     vwHelp = Add(W_VIEW, PB(P_HELP), "", NULL);
 
@@ -6045,8 +6315,15 @@ static void BuildUI(void)
     btCopy = AddButton(PB_BAR, 1, "_Copy now", ID_COPY, "Copies the games to this Amiga now, without a build.");
     btStatus = AddButton(PB_BAR, 1, "S_tatus", ID_STATUS, "How the last run went, and where things stand.");
     btServer = AddButton(PB_BAR, 1, "Check ser_ver", ID_SERVER, "Asks whether the download server can be reached, and\nif not, why not. Downloads nothing. (--check-server)");
+    btHide = AddButton(PB_BAR, 1, "_Hide", ID_HIDE, "whdsync becomes an icon on the Workbench (on 1.3 a small\nwindow); a run or a copy goes on. Double-click the icon,\nor click in that window, to have this one back.");
     btSave = AddButton(PB_BAR, 1, "Save sett_ings", ID_SAVE, "Writes your changes to retroplay.conf. The previous\nfile is kept as retroplay.conf.bak.");
+    /* ---- and those of the small window ---- */
+    smStop = AddButton(PB_SMALL, 1, "Sto_p", ID_STOP, btStop->help);
+    smHide = AddButton(PB_SMALL, 1, "_Hide", ID_HIDE, btHide->help);
+    smBig = AddButton(PB_SMALL, 1, "_Bigger", ID_BIG, "Back to the full window, with its pages and buttons.");
 }
+
+static void UpdateMenus(void);
 
 static void UpdateButtons(void)
 {
@@ -6057,9 +6334,11 @@ static void UpdateButtons(void)
     SetOff(btServer, busy);
     SetOff(btCopy, busy);
     SetOff(btStop, !busy);
+    SetOff(smStop, !busy);
     if (!busy) SetBar(BAR_NONE);
     for (i = 0; i < nwid; i++)
-        if (wid[i].type == W_BUTTON && wid[i].id >= ID_MOUNT) SetOff(&wid[i], busy);
+        if (wid[i].type == W_BUTTON && (wid[i].id == ID_MOUNT || wid[i].id == ID_NAMES || wid[i].id >= ID_TOOL)) SetOff(&wid[i], busy);
+    UpdateMenus();
 }
 
 static void ShowCmd(struct Widget *w, BOOL ok, const char *cmd, char *why)
@@ -6100,17 +6379,24 @@ static void RefreshTaskPage(void)
     ShowCmd(txSimpleCmd, ok, cmd, why);
 }
 
+/* What is to be done about the window, once the message that asked for it has
+   been dealt with: see ChangeShow() */
+enum { D_NONE, D_HIDE, D_BACK, D_WINDOW, D_FULL, D_OWN, D_MODE, D_SMALL, D_BIG };
+static int wantShow = D_NONE;
+
 static void OnChange(struct Widget *w)
 {
     if (w->pages & (PB(P_BUILD) | PB(P_TASK) | PB(P_RUN) | PB(P_SETUP))) RefreshTaskPage();
     if ((w->pages & (PB(P_COLL) | PB(P_ART) | PB(P_DL) | PB(P_SERVER) | PB(P_SYS))) && runState == 0)
         SetStatus(AnySettingChanged() ? "Changed. Press \"Save settings\" to keep it." : "Ready");
+    if (w == cyShow) wantShow = D_WINDOW + (int)V(w);
     if (w == cyFsSetting && V(w) == 0) NamesReady(0);
 }
 
 static void DoAction(int id)
 {
     if (id != ID_STOP) CheckBase();
+    if ((id == ID_START || id == ID_COPY) && runState == 0 && !goingOn && V(chkClear)) ClearLog();
     if (runState == 0 && (id == ID_START || id == ID_COPY || id == ID_STATUS || id == ID_SERVER || id >= ID_TOOL)
         && !DriveReady(id)) return;
     if ((id == ID_START || id == ID_COPY) && runState == 0 && !NamesReady(id)) return;
@@ -6133,6 +6419,10 @@ static void DoAction(int id)
     case ID_SAVE:   DoSave(); break;
     case ID_LOG:    SaveLog(); break;
     case ID_MOUNT:  StartMount(0); break;
+    case ID_CLEAR:  ClearLog(); break;
+    case ID_HIDE:   wantShow = D_HIDE; break;
+    case ID_BIG:    wantShow = D_BIG; break;
+    case ID_MODE:   wantShow = D_MODE; break;
     case ID_NAMES:  if (runState == 0) CheckNames(); break;
     default:
         if (id >= ID_TOOL && runState == 0)
@@ -6141,9 +6431,19 @@ static void DoAction(int id)
 }
 
 /* ================================================================== */
-/* Opening the window, and the messages that come to it                */
+/* Where whdsync shows itself: a window that can be resized, the whole  */
+/* Workbench screen, a screen of its own, or, while it works in the     */
+/* background, an icon                                                  */
 /* ================================================================== */
 static struct IOStdReq conReq;
+static int showAs = SH_WINDOW;         /* prefShow, or what suits this screen */
+static BOOL smallWanted = FALSE;       /* open it as the small window */
+static BOOL quiet = FALSE;             /* open it without taking the keyboard */
+static BOOL sizable = FALSE;           /* the window open now has a size gadget */
+static BOOL hidden = FALSE;            /* in the background */
+static BOOL forceQuit = FALSE;         /* there is no way to show anything any more */
+static int minW = 0, minH = 0;
+static void Fail(const char *a, const char *b);
 
 static void UseFont(struct TextFont *f)
 {
@@ -6152,27 +6452,411 @@ static void UseFont(struct TextFont *f)
     fbase = f->tf_Baseline;
 }
 
-/* The height of the window with rows of r pixels, and with a heading or not */
-static int WindowHeight(int bars, int rows, int r, BOOL head)
+/* ------------------------------------------------------------ the menu */
+enum { M_NONE, M_STOP, M_HIDE, M_CLEAR, M_HELP, M_QUIT, M_WINDOW, M_FULL, M_OWN, M_MODE, M_SMALL };
+struct MenuDef { int in; const char *text; char key; int act; };
+#define MENU_ITEMS 12
+static const struct MenuDef menuDef[MENU_ITEMS] = {
+    { 0, "Stop",                      'P', M_STOP },
+    { 0, "Run in the background",     'H', M_HIDE },
+    { 0, "Clear the output",           0,  M_CLEAR },
+    { 0, NULL,                         0,  M_NONE },
+    { 0, "Help",                       0,  M_HELP },
+    { 0, "Quit",                      'Q', M_QUIT },
+    { 1, "Window you can resize",     'W', M_WINDOW },
+    { 1, "Whole Workbench screen",    'F', M_FULL },
+    { 1, "Screen of its own",         'O', M_OWN },
+    { 1, "Resolution of own screen...", 'R', M_MODE },
+    { 1, NULL,                         0,  M_NONE },
+    { 1, "Small window: output only", 'L', M_SMALL } };
+static const char *const menuTitle[2] = { "whdsync", "Window" };
+static struct Menu menu[2];
+static struct MenuItem menuItem[MENU_ITEMS];
+static struct IntuiText menuText[MENU_ITEMS];
+static struct Image menuLine[2];       /* the line between two groups, in each menu */
+
+/* Lays the menus out for the font and colours of the screen. All of it is
+   what Intuition has had from the start, so it is there on 1.3 as well. */
+static void MakeMenus(struct Screen *s, int pen)
 {
-    return bars + 2 + rows * r + (head ? fh + 8 : 0) + 3 + (fh + 6) + 2 + (fh + 5) + 1;
+    int i, m, y[2], wide[2], x = 4, h = s->Font->ta_YSize + 2, l;
+    memset(menu, 0, sizeof menu);
+    memset(menuItem, 0, sizeof menuItem);
+    memset(menuText, 0, sizeof menuText);
+    memset(menuLine, 0, sizeof menuLine);
+    y[0] = y[1] = wide[0] = wide[1] = 0;
+    for (i = 0; i < MENU_ITEMS; i++) {
+        struct MenuItem *it = &menuItem[i];
+        struct IntuiText *t = &menuText[i];
+        m = menuDef[i].in;
+        it->TopEdge = y[m];
+        it->Height = menuDef[i].text ? h : 6;
+        y[m] += it->Height;
+        if (i + 1 < MENU_ITEMS && menuDef[i + 1].in == m) it->NextItem = it + 1;
+        if (!menuDef[i].text) {                          /* a line between two groups */
+            it->Flags = HIGHNONE;
+            it->ItemFill = (APTR)&menuLine[m];
+            continue;
+        }
+        it->Flags = ITEMTEXT | HIGHCOMP | ITEMENABLED | (menuDef[i].key ? COMMSEQ : 0) | (m == 1 && menuDef[i].act != M_MODE ? CHECKIT : 0);
+        it->Command = menuDef[i].key;
+        it->ItemFill = (APTR)t;
+        t->FrontPen = pen;
+        t->DrawMode = JAM1;
+        t->LeftEdge = m == 1 ? CHECKWIDTH + 2 : 4;
+        t->TopEdge = 1;
+        t->ITextFont = s->Font;
+        t->IText = (UBYTE *)menuDef[i].text;
+        l = t->LeftEdge + IntuiTextLength(t) + COMMWIDTH + 3 * 8;
+        if (l > wide[m]) wide[m] = l;
+    }
+    for (i = 0; i < MENU_ITEMS; i++) menuItem[i].Width = wide[menuDef[i].in];
+    for (i = 0; i < 2; i++) {
+        struct IntuiText t;
+        menuLine[i].LeftEdge = menuLine[i].TopEdge = menuLine[i].Height = 2;
+        menuLine[i].Width = wide[i] - 4;
+        menuLine[i].Depth = s->BitMap.Depth < 1 || s->BitMap.Depth > 8 ? 8 : s->BitMap.Depth;
+        menuLine[i].PlaneOnOff = pen;                    /* no picture: that colour all over */
+        memset(&t, 0, sizeof t);
+        t.ITextFont = s->Font;
+        t.IText = (UBYTE *)menuTitle[i];
+        menu[i].LeftEdge = x;
+        menu[i].Width = IntuiTextLength(&t) + 16;
+        menu[i].Height = 10;
+        menu[i].Flags = MENUENABLED;
+        menu[i].MenuName = (BYTE *)menuTitle[i];
+        menu[i].FirstItem = &menuItem[i ? 6 : 0];
+        x += menu[i].Width + 8;
+    }
+    menu[0].NextMenu = &menu[1];
+}
+
+/* What can be chosen, and which ticks there are, as things are now */
+static UWORD MenuFlags(int i)
+{
+    UWORD f = menuItem[i].Flags & ~(ITEMENABLED | CHECKED);
+    BOOL on = TRUE, tick = FALSE;
+    switch (menuDef[i].act) {
+    case M_NONE:   return menuItem[i].Flags;
+    case M_STOP:   on = runState != 0 ? TRUE : FALSE; break;
+    case M_WINDOW: tick = !small && showAs == SH_WINDOW ? TRUE : FALSE; break;
+    case M_FULL:   tick = !small && showAs == SH_FULL ? TRUE : FALSE; break;
+    case M_OWN:    tick = !small && showAs == SH_OWN ? TRUE : FALSE; break;
+    case M_SMALL:  tick = small; break;
+    }
+    return (UWORD)(f | (on ? ITEMENABLED : 0) | (tick ? CHECKED : 0));
+}
+
+static void UpdateMenus(void)
+{
+    int i;
+    BOOL same = TRUE;
+    if (!win) return;
+    for (i = 0; i < MENU_ITEMS; i++) if (MenuFlags(i) != menuItem[i].Flags) same = FALSE;
+    if (same) return;
+    ClearMenuStrip(win);
+    for (i = 0; i < MENU_ITEMS; i++) menuItem[i].Flags = MenuFlags(i);
+    SetMenuStrip(win, menu);
+}
+
+static void MenuDo(int act)
+{
+    switch (act) {
+    case M_STOP:   if (overlay == OV_NONE) DoAction(ID_STOP); break;
+    case M_HIDE:   wantShow = D_HIDE; break;
+    case M_CLEAR:  ClearLog(); break;
+    case M_HELP:
+        if (overlay != OV_NONE) break;
+        GoPage(P_HELP);
+        if (small) wantShow = D_BIG;
+        break;
+    case M_QUIT:
+        wantQuit = TRUE;
+        if (runState == 2) stopAsked = TRUE;
+        break;
+    case M_WINDOW: wantShow = D_WINDOW; break;
+    case M_FULL:   wantShow = D_FULL; break;
+    case M_OWN:    wantShow = D_OWN; break;
+    case M_MODE:   wantShow = D_MODE; break;
+    case M_SMALL:  wantShow = small ? D_BIG : D_SMALL; break;
+    }
+}
+
+/* ------------------------------------------------ a screen of our own */
+struct Mode { ULONG id; int w, h, d; };
+static struct Mode *modes = NULL;
+
+static void AddMode(const char *name, ULONG id, int w, int h, int d)
+{
+    char *p = pickList + pickN * PICK_NAME;
+    int n;
+    if (pickN >= PICK_MAX) return;
+    CopyStr(p, name, 34);
+    for (n = (int)strlen(p); n < 34; n++) p[n] = ' ';
+    p[n] = 0;
+    AppendNum(p, w, PICK_NAME);
+    AppendStr(p, " x ", PICK_NAME);
+    AppendNum(p, h, PICK_NAME);
+    modes[pickN].id = id;
+    modes[pickN].w = w;
+    modes[pickN].h = h;
+    modes[pickN].d = d;
+    pickN++;
+}
+
+/* How large a screen in this mode is: as set in Prefs, "Overscan", or as the
+   mode has it when that is smaller than whdsync needs */
+static BOOL ModeSize(ULONG id, int *w, int *h, int *deep)
+{
+    struct DimensionInfo dim;
+    if (!v36 || !GetDisplayInfoData(NULL, (UBYTE *)&dim, sizeof dim, DTAG_DIMS, id)) return FALSE;
+    *w = dim.TxtOScan.MaxX - dim.TxtOScan.MinX + 1;
+    *h = dim.TxtOScan.MaxY - dim.TxtOScan.MinY + 1;
+    if (*w < 640 || *h < 200) {
+        *w = dim.Nominal.MaxX - dim.Nominal.MinX + 1;
+        *h = dim.Nominal.MaxY - dim.Nominal.MinY + 1;
+    }
+    *deep = dim.MaxDepth;
+    return *w >= 640 && *h >= 200 && *deep >= 2 ? TRUE : FALSE;
+}
+
+/* The modes this Amiga has that are big enough. anyId: also the ones of no
+   monitor in particular, which are the others once more. */
+static void ListModes(BOOL anyId)
+{
+    if (v36) {
+        ULONG id = (ULONG)INVALID_ID;
+        int deep = win->WScreen->BitMap.Depth;
+        if (deep < 2) deep = 2;
+        if (deep > 8) deep = 8;
+        while ((id = NextDisplayInfo(id)) != (ULONG)INVALID_ID) {
+            struct DisplayInfo di;
+            struct NameInfo name;
+            int w, h, d;
+            if (!anyId && (id & MONITOR_ID_MASK) == DEFAULT_MONITOR_ID) continue;
+            if (!GetDisplayInfoData(NULL, (UBYTE *)&di, sizeof di, DTAG_DISP, id) || di.NotAvailable) continue;
+            if (di.PropertyFlags & (DIPF_IS_DUALPF | DIPF_IS_PF2PRI | DIPF_IS_HAM | DIPF_IS_EXTRAHALFBRITE)) continue;
+            if (!ModeSize(id, &w, &h, &d)) continue;
+            if (!GetDisplayInfoData(NULL, (UBYTE *)&name, sizeof name, DTAG_NAME, id)) CopyStr((char *)name.Name, "(no name)", 32);
+            AddMode((char *)name.Name, id, w, h, d < deep ? d : deep);
+        }
+    } else {
+        int rows = GfxBase->NormalDisplayRows;
+        if (rows < 200) rows = 200;
+        AddMode("High resolution", HIRES, 640, rows, 2);
+        AddMode("High resolution, interlaced", HIRES | LACE, 640, 2 * rows, 2);
+    }
+}
+
+static BOOL OwnModeList(void)
+{
+    BOOL ok = FALSE;
+    pickList = (char *)AllocMem(PICK_MAX * PICK_NAME, MEMF_PUBLIC);
+    modes = (struct Mode *)AllocMem(PICK_MAX * sizeof *modes, MEMF_PUBLIC);
+    if (pickList && modes) {
+        pickN = pickTop = 0;
+        pickPath[0] = 0;
+        ListModes(FALSE);
+        if (!pickN) ListModes(TRUE);
+        pickModes = TRUE;
+        ok = PickRun();
+        if (ok) {
+            prefScreen[0] = (long)modes[pickMode].id;
+            prefScreen[1] = modes[pickMode].w;
+            prefScreen[2] = modes[pickMode].h;
+            prefScreen[3] = modes[pickMode].d;
+        }
+        pickModes = FALSE;
+    }
+    if (pickList) FreeMem(pickList, PICK_MAX * PICK_NAME);
+    if (modes) FreeMem(modes, PICK_MAX * sizeof *modes);
+    pickList = NULL;
+    modes = NULL;
+    return ok;
+}
+
+/* The system's own requester for it came with 2.1; before that, a list */
+static BOOL ChooseMode(void)
+{
+    if (!win) return FALSE;
+    if (v36 && !AslBase) AslBase = OpenLibrary((STRPTR)"asl.library", 36);
+    if (v36 && AslBase && AslBase->lib_Version >= 38) {
+        struct ScreenModeRequester *sm;
+        struct TagItem t[12];
+        BOOL ok = FALSE, set = prefScreen[2] > 0 ? TRUE : FALSE;
+        struct Screen *s = win->WScreen;
+        t[0].ti_Tag = ASLSM_TitleText;            t[0].ti_Data = (ULONG)"Resolution of whdsync's own screen";
+        t[1].ti_Tag = ASLSM_Window;               t[1].ti_Data = (ULONG)win;
+        t[2].ti_Tag = ASLSM_InitialDisplayID;     t[2].ti_Data = set ? (ULONG)prefScreen[0] : (ULONG)GetVPModeID(&s->ViewPort);
+        t[3].ti_Tag = ASLSM_InitialDisplayWidth;  t[3].ti_Data = set ? prefScreen[1] : s->Width;
+        t[4].ti_Tag = ASLSM_InitialDisplayHeight; t[4].ti_Data = set ? prefScreen[2] : s->Height;
+        t[5].ti_Tag = ASLSM_InitialDisplayDepth;  t[5].ti_Data = set ? prefScreen[3] : s->BitMap.Depth;
+        t[6].ti_Tag = ASLSM_MinWidth;             t[6].ti_Data = 640;
+        t[7].ti_Tag = ASLSM_MinHeight;            t[7].ti_Data = 200;
+        t[8].ti_Tag = ASLSM_DoDepth;              t[8].ti_Data = TRUE;
+        t[9].ti_Tag = ASLSM_MinDepth;             t[9].ti_Data = 2;
+        t[10].ti_Tag = ASLSM_DoWidth;             t[10].ti_Data = FALSE;
+        t[11].ti_Tag = TAG_DONE;                  t[11].ti_Data = 0;
+        sm = (struct ScreenModeRequester *)AllocAslRequest(ASL_ScreenModeRequest, t);
+        if (sm) {
+            if (AslRequest(sm, NULL)) {
+                int w, h, d;
+                if (!ModeSize(sm->sm_DisplayID, &w, &h, &d)) {
+                    w = (int)sm->sm_DisplayWidth;
+                    h = (int)sm->sm_DisplayHeight;
+                }
+                prefScreen[0] = (long)sm->sm_DisplayID;
+                prefScreen[1] = w;
+                prefScreen[2] = h;
+                prefScreen[3] = sm->sm_DisplayDepth;
+                ok = TRUE;
+            }
+            FreeAslRequest(sm);
+            return ok;
+        }
+    }
+    return OwnModeList();
+}
+
+static struct Screen *OpenOwn(void)
+{
+    if (prefScreen[2] <= 0) return NULL;
+    if (v36) {
+        static UWORD usual[1] = { (UWORD)~0 };
+        struct TagItem t[11];
+        int n = 0;
+        /* The colours and pens set in Prefs. (SA_LikeWorkbench of 3.0 would do
+           that too, but not every system then keeps to the mode given.) */
+        t[n].ti_Tag = SA_Pens;        t[n++].ti_Data = (ULONG)usual;
+        t[n].ti_Tag = SA_FullPalette; t[n++].ti_Data = TRUE;
+        t[n].ti_Tag = SA_SharePens;   t[n++].ti_Data = TRUE;               /* before 3.0: not looked at */
+        t[n].ti_Tag = SA_DisplayID;  t[n++].ti_Data = (ULONG)prefScreen[0];
+        t[n].ti_Tag = SA_Width;      t[n++].ti_Data = prefScreen[1];
+        t[n].ti_Tag = SA_Height;     t[n++].ti_Data = prefScreen[2];
+        t[n].ti_Tag = SA_Depth;      t[n++].ti_Data = prefScreen[3];
+        t[n].ti_Tag = SA_Title;      t[n++].ti_Data = (ULONG)"whdsync " APP_RELEASE;
+        t[n].ti_Tag = SA_Type;       t[n++].ti_Data = CUSTOMSCREEN;
+        t[n].ti_Tag = SA_AutoScroll; t[n++].ti_Data = TRUE;
+        t[n].ti_Tag = TAG_DONE;      t[n].ti_Data = 0;
+        return OpenScreenTagList(NULL, t);
+    } else {
+        struct NewScreen ns;
+        memset(&ns, 0, sizeof ns);
+        ns.Width = (WORD)prefScreen[1];
+        ns.Height = (WORD)prefScreen[2];
+        ns.Depth = (WORD)prefScreen[3];
+        ns.BlockPen = 1;
+        ns.ViewModes = (UWORD)prefScreen[0];
+        ns.Type = CUSTOMSCREEN;
+        ns.DefaultTitle = (UBYTE *)"whdsync " APP_RELEASE;
+        return OpenScreen(&ns);
+    }
+}
+
+/* ---------------------------------------------------------- the window */
+/* Where the window goes: left, top, width, height. As it was left the last
+   time, if that still fits the screen. */
+static void PlaceWindow(struct Screen *s, int bars, BOOL asSmall, long *p)
+{
+    long *was = asSmall ? prefSmallPos : prefWinPos;
+    int top = s->BarHeight + 1, room = s->Height - top, r, i;
+    int lowW = asSmall ? minW : 75 * fw + 38, lowH = asSmall ? minH : WindowHeight(bars, 12, fh + 3, FALSE);
+    if (was[2] > 0) {
+        for (i = 0; i < 4; i++) p[i] = was[i];
+    } else if (asSmall) {
+        p[2] = 44 * fw + 22;
+        p[3] = minH + 5 * (fh + 1);
+        p[0] = s->Width - p[2] - 4;
+        p[1] = s->Height - p[3] - 4;
+    } else {
+        p[2] = lowW;
+        if (s->Height >= 400) {
+            for (r = fh + 8; r > fh + 3 && WindowHeight(bars, 14, r, TRUE) > room - 20; r--) ;
+            p[3] = WindowHeight(bars, 14, r, TRUE);
+        } else {                                         /* leave some of the Workbench in view */
+            for (r = fh + 6; r > fh + 3 && WindowHeight(bars, 12, r, FALSE) > room * 7 / 8; r--) ;
+            p[3] = WindowHeight(bars, 12, r, FALSE);
+        }
+        p[0] = (s->Width - p[2]) / 2;
+        p[1] = s->Height >= 400 ? (s->Height - p[3]) / 2 : top;
+    }
+    if (p[2] < lowW) p[2] = lowW;
+    if (p[3] < lowH) p[3] = lowH;
+    if (p[2] > s->Width) p[2] = s->Width;
+    if (p[3] > s->Height) p[3] = s->Height;
+    if (p[0] > s->Width - p[2]) p[0] = s->Width - p[2];
+    if (p[1] > s->Height - p[3]) p[1] = s->Height - p[3];
+    if (p[0] < 0) p[0] = 0;
+    if (p[1] < 0) p[1] = 0;
+}
+
+static void KeepPlace(void)
+{
+    long *p = small ? prefSmallPos : prefWinPos;
+    if (!win || !sizable) return;
+    p[0] = win->LeftEdge;
+    p[1] = win->TopEdge;
+    p[2] = win->Width;
+    p[3] = win->Height;
+}
+
+/* While there is a question the window can't be made too small for it */
+static void KeepRoom(BOOL full)
+{
+    if (win && sizable) WindowLimits(win, full ? fullW : minW, full ? fullH : minH, (UWORD)~0, (UWORD)~0);
+}
+
+static void CloseWin(void)
+{
+    int i;
+    HideTip();
+    held = hover = NULL;
+    if (win) {
+        KeepPlace();
+        ClearMenuStrip(win);
+        CloseWindow(win);
+        win = NULL;
+    }
+    if (pubScreen) UnlockPubScreen(NULL, pubScreen);
+    pubScreen = NULL;
+    if (ownScreen) {
+        /* 2.0 and later say whether it went: something may still be on it */
+        if (!v36) CloseScreen(ownScreen);
+        else for (i = 0; i < 10 && !CloseScreen(ownScreen); i++) Delay(10);
+        ownScreen = NULL;
+    }
 }
 
 static BOOL OpenWin(void)
 {
     static struct Screen wb;                     /* a copy, on 1.3 */
+    static WORD zoom[4];
     struct Screen *s = NULL;
     struct NewWindow nw;
     struct TextFont *f;
     struct TextAttr ta;
-    int bars, w, h, r, rows = 12, sizeRoom;
-    BOOL sizing;
+    long p[4], q[4];
+    int bars, i, menuPen = 0, top;
+    static int thicker = 0;
+    static BOOL again = FALSE;
+    BOOL ok, own = !smallWanted && showAs == SH_OWN ? TRUE : FALSE;
 
-    if (v36) {
-        struct DrawInfo *di;
+    if (own) {
+        s = ownScreen = OpenOwn();
+        if (!s) return FALSE;
+    } else if (v36) {
         s = pubScreen = LockPubScreen(NULL);
         if (!s) return FALSE;
-        di = GetScreenDrawInfo(s);
+    } else {
+        s = &wb;
+        if (!GetScreenData((APTR)s, sizeof wb, WBENCHSCREEN, NULL)) return FALSE;
+    }
+    if (prefShow < 0) {                          /* never chosen: what suits the screen */
+        showAs = s->Height >= 400 ? SH_WINDOW : SH_FULL;
+        SetV(cyShow, showAs);
+    }
+    if (v36) {
+        struct DrawInfo *di = GetScreenDrawInfo(s);
         if (di) {
             pBack = di->dri_Pens[BACKGROUNDPEN];
             pText = di->dri_Pens[TEXTPEN];
@@ -6182,72 +6866,308 @@ static BOOL OpenWin(void)
             pFillText = di->dri_Pens[FILLTEXTPEN];
             pHi = di->dri_Pens[HIGHLIGHTTEXTPEN];
             if (pHi == pBack) pHi = pText;
+            if (di->dri_NumPens > BARDETAILPEN) menuPen = di->dri_Pens[BARDETAILPEN];
             FreeScreenDrawInfo(s, di);
         }
     } else {
         /* Workbench 1.3: 0 blue, 1 white, 2 black, 3 orange */
-        s = &wb;
-        if (!GetScreenData((APTR)s, sizeof wb, WBENCHSCREEN, NULL)) return FALSE;
         pBack = 0; pText = pShine = 1; pShadow = 2; pFill = 3; pFillText = 2; pHi = 3;
     }
 
     /* The system's own fixed-width font where the window then fits, or else
        topaz 8, which is in every ROM. */
+    sizable = (smallWanted || showAs == SH_WINDOW) ? TRUE : FALSE;
     ta.ta_Name = (STRPTR)"topaz.font"; ta.ta_YSize = 8; ta.ta_Style = 0; ta.ta_Flags = FPF_ROMFONT;
-    topaz = OpenFont(&ta);
+    if (!topaz) topaz = OpenFont(&ta);
     f = GfxBase->DefaultFont;
     UseFont(f);
-    bars = s->WBorTop + s->Font->ta_YSize + 1 + s->WBorBottom;
+    top = s->BarHeight + 1;
+    bars = s->WBorTop + s->Font->ta_YSize + 1 + (sizable ? 10 + thicker : s->WBorBottom);
     if ((f->tf_Flags & FPF_PROPORTIONAL) || 75 * fw + 38 > s->Width
         || WindowHeight(bars, 12, fh + 4, FALSE) > s->Height) {
         if (!topaz) return FALSE;
         f = topaz;
         UseFont(f);
     }
+    minW = 34 * fw + 22;
+    minH = WindowHeight(bars, 2, fh + 1, FALSE) + 6;
 
-    /* As roomy as the screen allows */
-    for (r = fh + 8; r > fh + 4 && WindowHeight(bars, 12, r, TRUE) > s->Height; r--) ;
-    headH = WindowHeight(bars, 12, r, TRUE) <= s->Height ? fh + 8 : 0;
-    if (!headH) for (r = fh + 8; r > fh + 3 && WindowHeight(bars, 12, r, FALSE) > s->Height; r--) ;
-    rowH = r;
-    ctlH = r - 2;
-    if (s->Height >= 400) rows = 14;
-    h = WindowHeight(bars, rows, r, headH ? TRUE : FALSE);
-    sizeRoom = 10 - s->WBorBottom;
-    sizing = h + sizeRoom + 20 <= s->Height ? TRUE : FALSE;
-    if (sizing) h += sizeRoom;
-    w = 75 * fw + 38;
+    if (sizable) {
+        PlaceWindow(s, bars, smallWanted, p);
+        PlaceWindow(s, bars, !smallWanted, q);   /* the other size, for the zoom gadget */
+        for (i = 0; i < 4; i++) zoom[i] = (WORD)q[i];
+    } else {
+        /* all of the screen, but for its title bar where there is room */
+        p[0] = 0;
+        p[1] = WindowHeight(bars, 12, fh + 4, FALSE) <= s->Height - top ? top : 0;
+        p[2] = s->Width;
+        p[3] = s->Height - p[1];
+    }
 
     memset(&nw, 0, sizeof nw);
-    nw.Width = w; nw.Height = h;
-    nw.LeftEdge = (s->Width - w) / 2;
-    nw.TopEdge = (s->Height - h) / 2;
-    /* keep the screen's own title bar in view where there is room */
-    if (nw.TopEdge < s->BarHeight + 1)
-        nw.TopEdge = h + s->BarHeight + 1 <= s->Height ? s->BarHeight + 1 : s->Height - h;
+    nw.LeftEdge = (WORD)p[0]; nw.TopEdge = (WORD)p[1];
+    nw.Width = (WORD)p[2]; nw.Height = (WORD)p[3];
     nw.DetailPen = nw.BlockPen = 0xFF;
-    nw.IDCMPFlags = IDCMP_CLOSEWINDOW | IDCMP_MOUSEBUTTONS | IDCMP_RAWKEY | IDCMP_INTUITICKS
+    nw.IDCMPFlags = IDCMP_CLOSEWINDOW | IDCMP_MOUSEBUTTONS | IDCMP_RAWKEY | IDCMP_INTUITICKS | IDCMP_MENUPICK
                   | IDCMP_NEWSIZE | IDCMP_REFRESHWINDOW | IDCMP_INACTIVEWINDOW;
-    nw.Flags = WFLG_CLOSEGADGET | WFLG_DRAGBAR | WFLG_DEPTHGADGET | WFLG_ACTIVATE | WFLG_SMART_REFRESH
-             | (sizing ? WFLG_SIZEGADGET | WFLG_SIZEBBOTTOM : 0);
+    nw.Flags = WFLG_CLOSEGADGET | WFLG_SMART_REFRESH | (own ? 0 : WFLG_DRAGBAR | WFLG_DEPTHGADGET)
+             | (quiet ? 0 : WFLG_ACTIVATE) | (sizable ? WFLG_SIZEGADGET | WFLG_SIZEBBOTTOM : 0);
     nw.Title = (UBYTE *)"whdsync " APP_RELEASE;
-    nw.MinWidth = w; nw.MinHeight = h;
+    nw.MinWidth = minW; nw.MinHeight = minH;
     nw.MaxWidth = nw.MaxHeight = (UWORD)~0;
-    nw.Type = WBENCHSCREEN;
+    nw.Type = own ? CUSTOMSCREEN : WBENCHSCREEN;
+    nw.Screen = own ? s : NULL;
     if (v36) {
-        struct TagItem tags[2];
-        tags[0].ti_Tag = WA_PubScreen; tags[0].ti_Data = (ULONG)pubScreen;
-        tags[1].ti_Tag = TAG_DONE;     tags[1].ti_Data = 0;
+        struct TagItem tags[4];
+        int n = 0;
+        if (!own) { tags[n].ti_Tag = WA_PubScreen; tags[n++].ti_Data = (ULONG)pubScreen; }
+        if (sizable) { tags[n].ti_Tag = WA_Zoom; tags[n++].ti_Data = (ULONG)zoom; }
+        tags[n].ti_Tag = WA_NewLookMenus; tags[n++].ti_Data = TRUE;       /* before 3.0: not looked at */
+        tags[n].ti_Tag = TAG_DONE; tags[n].ti_Data = 0;
         win = OpenWindowTagList(&nw, tags);
     } else {
         win = OpenWindow(&nw);
     }
     if (!win) return FALSE;
     SetFont(win->RPort, f);
+    MakeMenus(s, menuPen);
     Layout();
+    for (i = 0; i < MENU_ITEMS; i++) menuItem[i].Flags = MenuFlags(i);
+    SetMenuStrip(win, menu);
+    if (sizable && small && !smallWanted && win->Height < fullH && fullH <= s->Height && !again) {
+        /* a border thicker than was reckoned with: once more, with room for that */
+        thicker += fullH - win->Height;
+        sizable = FALSE;                         /* (this place is not to be kept) */
+        CloseWin();
+        again = TRUE;
+        ok = OpenWin();
+        again = FALSE;
+        return ok;
+    }
     return TRUE;
 }
 
+/* As was asked for, or if that can't be, in the simplest way there is */
+static BOOL OpenBest(void)
+{
+    if (OpenWin()) return TRUE;
+    CloseWin();
+    if (showAs == SH_OWN && !smallWanted) {
+        SetStatus("That screen could not be opened. Choose another resolution.");
+        AddLog("whdsync's own screen could not be opened, so it is on the Workbench.");
+        AddLog("Another resolution can be chosen in the menu \"Window\".");
+        showAs = SH_FULL;
+        if (OpenWin()) return TRUE;
+        CloseWin();
+    }
+    if (!smallWanted) {
+        smallWanted = TRUE;                      /* the least memory */
+        if (OpenWin()) return TRUE;
+        CloseWin();
+    }
+    return FALSE;
+}
+
+/* ---------------------------------------------------- in the background */
+/* An icon on the Workbench (2.0 and later, with the Workbench running), or
+   else a small window that shows how far things are. */
+static struct MsgPort *iconPort = NULL;
+static struct DiskObject *iconImage = NULL;
+static struct AppIcon *icon = NULL;
+static const char *iconText = NULL;
+static struct Window *tiny = NULL;
+static char tinyText[LINE_SIZE];
+static int tinyPct = 0;
+static BOOL worked = FALSE;            /* something went on while it was hidden */
+
+static const char *IconText(void)
+{
+    if (overlay == OV_ASK) return "whdsync: a question";
+    if (runState == 2) return "whdsync: copying";
+    if (runState == 1) return "whdsync: working";
+    return worked ? "whdsync: finished" : "whdsync";
+}
+
+static void TakeAppIcon(void)
+{
+    struct Message *m;
+    if (v36 && icon) RemoveAppIcon(icon);
+    icon = NULL;
+    while (iconPort && (m = GetMsg(iconPort)) != NULL) ReplyMsg(m);
+}
+
+static void PutAppIcon(void)
+{
+    if (!v36) return;
+    /* Without a Workbench nobody would show the icon: then the small window */
+    if (!FindTask((STRPTR)"Workbench")) return;
+    if (!WorkbenchBase) WorkbenchBase = OpenLibrary((STRPTR)"workbench.library", 36);
+    if (!IconBase) IconBase = OpenLibrary((STRPTR)"icon.library", 36);
+    if (!WorkbenchBase || !IconBase) return;
+    if (!iconPort) iconPort = MakePort();
+    if (!iconPort) return;
+    if (!iconImage) {
+        /* this program's own icon; not when it is on the disk of a Pi that
+           doesn't answer */
+        if (!piDeaf) iconImage = GetDiskObject((STRPTR)fProgram);
+        if (!iconImage) iconImage = GetDefDiskObject(WBTOOL);
+        if (!iconImage) return;
+        iconImage->do_Type = 0;
+        iconImage->do_CurrentX = iconImage->do_CurrentY = NO_ICON_POSITION;
+    }
+    iconText = IconText();
+    icon = AddAppIconA(0, 0, (UBYTE *)iconText, iconPort, 0, iconImage, NULL);
+}
+
+static void DrawTiny(void)
+{
+    struct RastPort *rp = tiny->RPort;
+    int x = tiny->BorderLeft + 4, y = tiny->BorderTop + 3, n = (tiny->Width - tiny->BorderLeft - tiny->BorderRight - 8) / 8;
+    int len = (int)strlen(statusText), i, w = n * 8, done = barPct > 0 ? (int)((long)w * barPct / 100) : 0;
+    CopyStr(tinyText, statusText, sizeof tinyText);
+    tinyPct = barPct;
+    if (topaz) SetFont(rp, topaz);
+    SetAPen(rp, 1);
+    SetBPen(rp, 0);
+    SetDrMd(rp, JAM2);
+    Move(rp, x, y + 6);
+    Text(rp, (STRPTR)statusText, len < n ? len : n);
+    for (i = len; i < n; i++) Text(rp, (STRPTR)" ", 1);
+    SetAPen(rp, 3);
+    if (done > 0) RectFill(rp, x, y + 11, x + done - 1, y + 16);
+    SetAPen(rp, 0);
+    if (done < w) RectFill(rp, x + done, y + 11, x + w - 1, y + 16);
+    SetAPen(rp, 1);
+    RectFill(rp, x, y + 17, x + w - 1, y + 17);
+}
+
+static void OpenTiny(void)
+{
+    static struct Screen wb;
+    struct NewWindow nw;
+    if (!GetScreenData((APTR)&wb, sizeof wb, WBENCHSCREEN, NULL)) return;
+    memset(&nw, 0, sizeof nw);
+    nw.Width = 320;
+    nw.Height = wb.WBorTop + wb.Font->ta_YSize + 1 + wb.WBorBottom + 23;
+    if (nw.Width > wb.Width) nw.Width = wb.Width;
+    nw.LeftEdge = wb.Width - nw.Width;
+    nw.TopEdge = wb.Height - nw.Height;
+    nw.DetailPen = nw.BlockPen = 0xFF;
+    nw.IDCMPFlags = IDCMP_MOUSEBUTTONS;
+    nw.Flags = WFLG_DRAGBAR | WFLG_DEPTHGADGET | WFLG_SMART_REFRESH | WFLG_NOCAREREFRESH;
+    nw.Title = (UBYTE *)"whdsync: click inside to open";
+    nw.Type = WBENCHSCREEN;
+    tiny = OpenWindow(&nw);
+    if (tiny) DrawTiny();
+}
+
+static BOOL Hide(void)
+{
+    if (hidden) return TRUE;
+    worked = runState != 0 ? TRUE : FALSE;
+    PutAppIcon();
+    if (!icon) OpenTiny();
+    if (!icon && !tiny) return FALSE;
+    CloseWin();
+    hidden = TRUE;
+    return TRUE;
+}
+
+static void EndHide(void)
+{
+    TakeAppIcon();
+    if (tiny) CloseWindow(tiny);
+    tiny = NULL;
+    hidden = FALSE;
+}
+
+/* What the icon says, or the small window; and whether it was clicked */
+static void HiddenTick(void)
+{
+    struct Message *m;
+    if (!hidden) return;
+    if (runState != 0) worked = TRUE;
+    while (iconPort && (m = GetMsg(iconPort)) != NULL) { ReplyMsg(m); wantShow = D_BACK; }
+    while (tiny && (m = GetMsg(tiny->UserPort)) != NULL) {
+        UWORD code = ((struct IntuiMessage *)m)->Code;
+        ReplyMsg(m);
+        if (code == SELECTDOWN) wantShow = D_BACK;
+    }
+    if (tiny && (tinyPct != barPct || strcmp(tinyText, statusText))) DrawTiny();
+    if (icon && IconText() != iconText) { TakeAppIcon(); PutAppIcon(); if (!icon) OpenTiny(); }
+}
+
+/* ------------------------------------------------- from one to another */
+static BOOL Show(void)
+{
+    if (!OpenBest()) return FALSE;
+    EndHide();
+    SetV(cyShow, showAs);
+    if (overlay == OV_DROP) overlay = OV_NONE;
+    if (small && overlay != OV_NONE) wantShow = D_BIG;
+    DrawAll();
+    RedrawOverlay();
+    UpdateMenus();
+    return TRUE;
+}
+
+static void Reopen(void)
+{
+    CloseWin();
+    if (Show() || Hide()) return;
+    Fail("There is not enough memory for the window of whdsync.", "It stops now. The next run carries on where it left off.");
+    forceQuit = wantQuit = TRUE;
+    if (runState == 2) stopAsked = TRUE;
+}
+
+/* Up from the background, because there is something to ask: without taking
+   the keyboard from what is being typed elsewhere. */
+static BOOL ComeBack(void)
+{
+    if (!hidden) return FALSE;
+    quiet = TRUE;
+    Show();
+    quiet = FALSE;
+    return win ? TRUE : FALSE;
+}
+
+static void SmallWindow(BOOL on)
+{
+    smallWanted = on;
+    Reopen();
+}
+
+/* What wantShow asks for. Not done where it is asked for: that is mostly in
+   the middle of dealing with a message of the very window that goes. */
+static void ChangeShow(void)
+{
+    int d = wantShow;
+    wantShow = D_NONE;
+    if (overlay == OV_DROP) CloseOverlay();
+    if ((d == D_OWN || d == D_MODE || d == D_SMALL) && overlay != OV_NONE) d = D_NONE;
+    switch (d) {
+    case D_HIDE:
+        if (!Hide()) SetStatus("Neither an icon nor a small window could be opened.");
+        break;
+    case D_BACK:
+        if (hidden) Show();
+        break;
+    case D_SMALL: SmallWindow(TRUE); break;
+    case D_BIG:   if (win) SmallWindow(FALSE); break;
+    case D_OWN: case D_MODE:
+        if ((d == D_MODE || prefScreen[2] <= 0) && !ChooseMode()) break;
+        /* fall through */
+    case D_WINDOW: case D_FULL:
+        prefShow = showAs = d == D_WINDOW ? SH_WINDOW : d == D_FULL ? SH_FULL : SH_OWN;
+        smallWanted = FALSE;
+        Reopen();
+        break;
+    }
+    SetV(cyShow, showAs);
+    UpdateMenus();
+}
+
+/* ------------------------------------------ the messages of the window */
 /* A click or key for whatever is in front of the page */
 static void OverlayClick(int mx, int my)
 {
@@ -6312,14 +7232,29 @@ static void WindowMessages(void)
             break;
         case IDCMP_NEWSIZE:
             HideTip();
+            held = NULL;
             if (overlay == OV_DROP) overlay = OV_NONE;
             Layout();
-            if (overlay == OV_NONE) DrawAll();
+            DrawAll();
+            /* a question has to stay readable */
+            if (overlay != OV_NONE && small) wantShow = D_BIG;
+            RedrawOverlay();
+            UpdateMenus();
+            break;
+        case IDCMP_MENUPICK:
+            HideTip();
+            while (code != MENUNULL) {
+                struct MenuItem *it = ItemAddress(menu, code);
+                if (!it) break;
+                code = it->NextSelect;
+                MenuDo(menuDef[it - menuItem].act);
+            }
+            UpdateMenus();
             break;
         case IDCMP_REFRESHWINDOW:
             BeginRefresh(win);
             EndRefresh(win, TRUE);
-            if (overlay == OV_NONE) DrawAll();
+            if (overlay != OV_DROP) { DrawAll(); RedrawOverlay(); }
             break;
         }
     }
@@ -6330,8 +7265,9 @@ static void WindowMessages(void)
    back). */
 static BOOL HandleEvents(BOOL wait)
 {
-    if (wait) {
-        ULONG got = Wait((1UL << win->UserPort->mp_SigBit) | (1UL << timerPort->mp_SigBit)
+    if (wait && wantShow == D_NONE) {
+        ULONG got = Wait((win ? 1UL << win->UserPort->mp_SigBit : 0) | (iconPort ? 1UL << iconPort->mp_SigBit : 0)
+                       | (tiny ? 1UL << tiny->UserPort->mp_SigBit : 0) | (1UL << timerPort->mp_SigBit)
                        | ConSignals() | SIGBREAKF_CTRL_C);
         if (got & SIGBREAKF_CTRL_C) wantQuit = TRUE;
     }
@@ -6344,6 +7280,8 @@ static BOOL HandleEvents(BOOL wait)
         if (runState == 1 || AnyBusy()) StartTimer();
     }
     WindowMessages();
+    HiddenTick();
+    if (wantShow != D_NONE) ChangeShow();
     FlushViews();
     return TRUE;
 }
@@ -6389,6 +7327,11 @@ static void Linger(void)
 
 static BOOL ConfirmQuit(void)
 {
+    if (forceQuit) {
+        copyAfterRun = FALSE;
+        if (runState == 1) EndRunFirst();
+        return TRUE;
+    }
     if (runState == 1) {
         if (Ask("_Stop it and quit|_Keep going",
                     "A run is still going on the Pi. Closing this window\n"
@@ -6456,7 +7399,8 @@ static int Run(void)
     page = advanced ? P_TASK : P_BUILD;
     BuildUI();
     NavList();
-    if (!SetupTimer() || !OpenWin()) {
+    if (prefShow >= 0) showAs = (int)prefShow;
+    if (!SetupTimer() || !OpenBest()) {
         Fail("whdsync could not open its window. It needs a", "Workbench screen of 640 x 200 or more, and memory.");
         return 20;
     }
@@ -6475,7 +7419,9 @@ static int Run(void)
         page = P_SETUP;
         SetStatus("First time? Check the lines about the Pi, then press \"Mount Pi\".");
     } else SetStatus(!away ? "Ready" : "The Pi's drive is not mounted yet. Press \"Mount Pi\".");
+    SetV(cyShow, showAs);
     DrawAll();
+    UpdateMenus();
     /* The drive is not there yet: Status, which offers to mount it first */
     if (away) DoAction(ID_STATUS);
     for (;;) {
@@ -6504,10 +7450,10 @@ int main(int argc, char **argv)
         SetPaths();
         GoHome(argc, argv);
         rc = Run();
-        HideTip();
-        if (win) CloseWindow(win);
-        win = NULL;
-        if (pubScreen) UnlockPubScreen(NULL, pubScreen);
+        CloseWin();
+        EndHide();
+        FreePort(iconPort);
+        if (iconImage) FreeDiskObject(iconImage);
         if (topaz) CloseFont(topaz);
         if (ConsoleDevice) CloseDevice((struct IORequest *)&conReq);
         Linger();
@@ -6517,6 +7463,7 @@ int main(int argc, char **argv)
         FreeLog();
         if (AslBase) CloseLibrary(AslBase);
         if (IconBase) CloseLibrary(IconBase);
+        if (WorkbenchBase) CloseLibrary(WorkbenchBase);
         if (ownDir) { CurrentDir(oldDir); UnLock(ownDir); }
     }
     if (GfxBase) CloseLibrary((struct Library *)GfxBase);

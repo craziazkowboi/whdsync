@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.9.9 - 2026-12-26
+
+### Added
+- **Hide**: the Amiga program becomes an icon on the Workbench while a run or a
+  copy goes on. Double-click the icon to have the window back; it also comes
+  back by itself when there is something to ask. On Workbench 1.3 it is a very
+  small window with the progress instead.
+- **A menu** (right mouse button): Stop, run in the background, clear the
+  output, Help and Quit; and how whdsync shows itself:
+  - a window that can be resized. Dragged smaller than the pages, it shows the
+    output, the progress and Stop;
+  - the whole Workbench screen, as before on 640 x 200 and 640 x 256;
+  - a screen of its own, in a resolution you choose.
+  It can be changed during a run, and is remembered, with the window's place.
+- **Clear at each start**, on the Output page: Start and Copy now empty the page
+  first, so that nothing of an earlier run is mixed up with the new one. It is
+  on to begin with. **Clear it now** does it at any time.
+
+### Fixed
+- Output lines were cut off when the window was made narrower. They are broken
+  again to fit.
+
 ## 0.9.8 - 2026-12-26
 
 ### Added

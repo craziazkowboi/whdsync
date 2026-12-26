@@ -2727,7 +2727,7 @@ _new="$(awk -F'[|,. -]+' '/library, -/ { split($0, a, ":"); lib=$2; off=$NF
         lim = lib=="exec" ? 630 : lib=="dos" ? 222 : lib=="intuition" ? 468 : lib=="graphics" ? 654 : lib=="console" ? 48 : 0
         if (off+0 > lim) print a[1] }' "$REPO/amiga/calls.s" | sort | tr '\n' ' ')"
 check "the list of system calls newer than 1.3 is the known one ($_new)" \
-  '[ "$_new" = "AllocAslRequest AslRequest CreateNewProc FreeAslRequest FreeDiskObject FreeScreenDrawInfo GetDefDiskObject GetScreenDrawInfo LockPubScreen OpenWindowTagList PutDiskObject SetFileDate SystemTagList UnlockPubScreen " ]'
+  '[ "$_new" = "AddAppIconA AllocAslRequest AslRequest CreateNewProc FreeAslRequest FreeDiskObject FreeScreenDrawInfo GetDefDiskObject GetDiskObject GetDisplayInfoData GetScreenDrawInfo GetVPModeID LockPubScreen NextDisplayInfo OpenScreenTagList OpenWindowTagList PutDiskObject RemoveAppIcon SetFileDate SystemTagList UnlockPubScreen " ]'
 for _f in $_new; do
   # the functions that call it, each with whether v36 is looked at first
   _u="$(awk -v f="$_f" '/^[a-z].*\)$/ { name=$0; seen=0 } /v36|pubScreen\)/ { seen=1 }
@@ -3295,6 +3295,12 @@ if command -v cc >/dev/null 2>&1; then
     check "updating only the games that are there: new files come, dropped ones go, saved games stay" \
       '[ "$(grep -c PASS "$T/gh_update.log")" -eq 22 ] && ! grep -q FAIL "$T/gh_update.log"'
     grep FAIL "$T/gh_update.log" | sed 's/^/      /'
+    # The window itself, on a display that exists in the test alone: every stroke
+    # has to be inside its window, whatever its size and whichever way it is shown
+    mkdir -p "$T/guishow/PI0:whdsync"; touch "$T/guishow/PI0:"; gh_at "$T/guishow" show show
+    check "a window of any size, the whole screen, a screen of its own, in the background as an icon; and the output emptied at a start" \
+      '[ "$(grep -c PASS "$T/gh_show.log")" -eq 35 ] && ! grep -q FAIL "$T/gh_show.log"'
+    grep FAIL "$T/gh_show.log" | sed 's/^/      /'
     gh text
     check "every text fits its place, every control has a tooltip, every page fits 640 x 200" \
       '[ "$(grep -c PASS "$T/gh_text.log")" -eq 4 ] && ! grep -q FAIL "$T/gh_text.log"'

@@ -93,23 +93,61 @@ struct RastPort { UWORD *AreaPtrn; BYTE AreaPtSz; struct TextFont *Font; };
 #define JAM2 1
 #define FPF_ROMFONT 1
 #define FPF_PROPORTIONAL 0x20
-struct GfxBase { struct Library LibNode; struct TextFont *DefaultFont; };
+struct GfxBase { struct Library LibNode; struct TextFont *DefaultFont; UWORD NormalDisplayRows; };
 struct IntuitionBase { struct Library LibNode; };
-struct Screen { WORD Width, Height; UWORD Flags; BYTE BarHeight, WBorTop, WBorLeft, WBorRight, WBorBottom; struct TextAttr *Font; };
-struct DrawInfo { UWORD *dri_Pens; };
+struct BitMap { UBYTE Depth; };
+struct ViewPort { struct ViewPort *Next; };
+struct Screen { WORD Width, Height; UWORD Flags; BYTE BarHeight, WBorTop, WBorLeft, WBorRight, WBorBottom; struct TextAttr *Font; struct ViewPort ViewPort; struct BitMap BitMap; };
+struct NewScreen { WORD LeftEdge, TopEdge, Width, Height, Depth; UBYTE DetailPen, BlockPen; UWORD ViewModes, Type; struct TextAttr *Font; UBYTE *DefaultTitle; APTR Gadgets; struct BitMap *CustomBitMap; };
+#define HIRES 0x8000
+#define LACE 4
+#define SA_Width (TAG_USER + 35)
+#define SA_Height (TAG_USER + 36)
+#define SA_Depth (TAG_USER + 37)
+#define SA_Title (TAG_USER + 40)
+#define SA_Type (TAG_USER + 45)
+#define SA_DisplayID (TAG_USER + 50)
+#define SA_Pens (TAG_USER + 58)
+#define SA_AutoScroll (TAG_USER + 57)
+#define SA_SharePens (TAG_USER + 64)
+#define SA_FullPalette (TAG_USER + 59)
+#define INVALID_ID ~0
+#define MONITOR_ID_MASK 0xFFFF1000
+#define DEFAULT_MONITOR_ID 0
+#define DTAG_DISP 0x80000000UL
+#define DTAG_DIMS 0x80001000UL
+#define DTAG_NAME 0x80003000UL
+#define DIPF_IS_DUALPF 2
+#define DIPF_IS_PF2PRI 4
+#define DIPF_IS_HAM 8
+#define DIPF_IS_EXTRAHALFBRITE 0x1000
+struct Rectangle { WORD MinX, MinY, MaxX, MaxY; };
+struct DisplayInfo { UWORD NotAvailable; ULONG PropertyFlags; };
+struct DimensionInfo { UWORD MaxDepth; struct Rectangle Nominal, TxtOScan; };
+struct NameInfo { UBYTE Name[32]; };
+struct DrawInfo { UWORD dri_NumPens; UWORD *dri_Pens; };
 struct Window { WORD LeftEdge, TopEdge, Width, Height, MouseY, MouseX; struct RastPort *RPort; BYTE BorderLeft, BorderTop, BorderRight, BorderBottom; struct MsgPort *UserPort; struct Screen *WScreen; };
 struct NewWindow { WORD LeftEdge, TopEdge, Width, Height; UBYTE DetailPen, BlockPen; ULONG IDCMPFlags, Flags; APTR FirstGadget, CheckMark; UBYTE *Title; struct Screen *Screen; APTR BitMap; WORD MinWidth, MinHeight; UWORD MaxWidth, MaxHeight, Type; };
 struct IntuiMessage { struct Message ExecMessage; ULONG Class; UWORD Code, Qualifier; APTR IAddress; WORD MouseX, MouseY; };
 struct IntuiText { UBYTE FrontPen, BackPen, DrawMode; WORD LeftEdge, TopEdge; struct TextAttr *ITextFont; UBYTE *IText; struct IntuiText *NextText; };
+struct Image { WORD LeftEdge, TopEdge, Width, Height, Depth; UWORD *ImageData; UBYTE PlanePick, PlaneOnOff; struct Image *NextImage; };
+struct MenuItem { struct MenuItem *NextItem; WORD LeftEdge, TopEdge, Width, Height; UWORD Flags; LONG MutualExclude; APTR ItemFill, SelectFill; BYTE Command; struct MenuItem *SubItem; UWORD NextSelect; };
+struct Menu { struct Menu *NextMenu; WORD LeftEdge, TopEdge, Width, Height; UWORD Flags; BYTE *MenuName; struct MenuItem *FirstItem; WORD JazzX, JazzY, BeatX, BeatY; };
+enum { CHECKIT = 1, ITEMTEXT = 2, COMMSEQ = 4, ITEMENABLED = 0x10, HIGHCOMP = 0x40, HIGHNONE = 0xC0, CHECKED = 0x100, MENUENABLED = 1 };
+#define MENUNULL 0xFFFF
+#define CHECKWIDTH 19
+#define COMMWIDTH 27
 struct InputEvent { struct InputEvent *ie_NextEvent; UBYTE ie_Class, ie_SubClass; UWORD ie_Code, ie_Qualifier; APTR ie_EventAddress; };
-enum { DETAILPEN, BLOCKPEN, TEXTPEN, SHINEPEN, SHADOWPEN, FILLPEN, FILLTEXTPEN, BACKGROUNDPEN, HIGHLIGHTTEXTPEN };
+enum { DETAILPEN, BLOCKPEN, TEXTPEN, SHINEPEN, SHADOWPEN, FILLPEN, FILLTEXTPEN, BACKGROUNDPEN, HIGHLIGHTTEXTPEN, BARDETAILPEN };
 #define WBENCHSCREEN 1
 #define PUBLICSCREEN 2
 #define CUSTOMSCREEN 15
 #define SCREENTYPE 15
 #define WA_PubScreen (TAG_USER + 121)
+#define WA_Zoom (TAG_USER + 125)
+#define WA_NewLookMenus (TAG_USER + 147)
 enum { IDCMP_NEWSIZE = 2, IDCMP_REFRESHWINDOW = 4, IDCMP_MOUSEBUTTONS = 8, IDCMP_CLOSEWINDOW = 512, IDCMP_RAWKEY = 1024,
- IDCMP_INACTIVEWINDOW = 0x80000, IDCMP_INTUITICKS = 0x400000 };
+ IDCMP_MENUPICK = 0x100, IDCMP_INACTIVEWINDOW = 0x80000, IDCMP_INTUITICKS = 0x400000 };
 enum { WFLG_SIZEGADGET = 1, WFLG_DRAGBAR = 2, WFLG_DEPTHGADGET = 4, WFLG_CLOSEGADGET = 8, WFLG_SIZEBBOTTOM = 32,
  WFLG_SMART_REFRESH = 0, WFLG_BORDERLESS = 0x800, WFLG_ACTIVATE = 0x1000, WFLG_NOCAREREFRESH = 0x20000 };
 #define SELECTDOWN 0x68
@@ -125,15 +163,30 @@ enum { WFLG_SIZEGADGET = 1, WFLG_DRAGBAR = 2, WFLG_DEPTHGADGET = 4, WFLG_CLOSEGA
 #define IEQUALIFIER_RCOMMAND 0x80
 /* asl */
 struct FileRequester { STRPTR fr_File, fr_Drawer; };
+struct ScreenModeRequester { ULONG sm_DisplayID, sm_DisplayWidth, sm_DisplayHeight; UWORD sm_DisplayDepth; };
 #define ASL_FileRequest 0
+#define ASL_ScreenModeRequest 2
+#define ASLSM_TitleText (TAG_USER + 0x80001)
+#define ASLSM_Window (TAG_USER + 0x80002)
+#define ASLSM_InitialDisplayID (TAG_USER + 0x80064)
+#define ASLSM_InitialDisplayWidth (TAG_USER + 0x80065)
+#define ASLSM_InitialDisplayHeight (TAG_USER + 0x80066)
+#define ASLSM_InitialDisplayDepth (TAG_USER + 0x80067)
+#define ASLSM_DoWidth (TAG_USER + 0x8006D)
+#define ASLSM_DoDepth (TAG_USER + 0x8006F)
+#define ASLSM_MinWidth (TAG_USER + 0x80074)
+#define ASLSM_MinHeight (TAG_USER + 0x80076)
+#define ASLSM_MinDepth (TAG_USER + 0x80078)
 #define ASLFR_TitleText (TAG_USER + 0x80001)
 #define ASLFR_Window (TAG_USER + 0x80002)
 #define ASLFR_InitialDrawer (TAG_USER + 0x80009)
 #define ASLFR_DrawersOnly (TAG_USER + 0x8002F)
 /* workbench */
 #define WBDRAWER 2
+#define WBTOOL 3
 #define NO_ICON_POSITION ((LONG)0x80000000)
-struct DiskObject { LONG do_CurrentX, do_CurrentY; };
+struct DiskObject { UBYTE do_Type; LONG do_CurrentX, do_CurrentY; };
+struct AppIcon;
 struct WBArg { BPTR wa_Lock; BYTE *wa_Name; };
 struct WBStartup { struct Message sm_Message; struct MsgPort *sm_Process; BPTR sm_Segment; LONG sm_NumArgs; char *sm_ToolWindow; struct WBArg *sm_ArgList; };
 
@@ -161,5 +214,10 @@ BOOL AutoRequest(struct Window *, struct IntuiText *, struct IntuiText *, struct
 LONG GetScreenData(APTR, ULONG, ULONG, struct Screen *); struct Screen *LockPubScreen(STRPTR); void UnlockPubScreen(STRPTR, struct Screen *);
 struct DrawInfo *GetScreenDrawInfo(struct Screen *); void FreeScreenDrawInfo(struct Screen *, struct DrawInfo *);
 APTR AllocAslRequest(ULONG, struct TagItem *); void FreeAslRequest(APTR); BOOL AslRequest(APTR, struct TagItem *);
+struct Screen *OpenScreen(struct NewScreen *); struct Screen *OpenScreenTagList(struct NewScreen *, struct TagItem *); BOOL CloseScreen(struct Screen *);
+ULONG NextDisplayInfo(ULONG); ULONG GetDisplayInfoData(APTR, UBYTE *, ULONG, ULONG, ULONG); LONG GetVPModeID(struct ViewPort *);
+BOOL SetMenuStrip(struct Window *, struct Menu *); void ClearMenuStrip(struct Window *); struct MenuItem *ItemAddress(struct Menu *, ULONG);
+LONG IntuiTextLength(struct IntuiText *); BOOL WindowLimits(struct Window *, LONG, LONG, ULONG, ULONG); void Delay(LONG);
+struct AppIcon *AddAppIconA(ULONG, ULONG, UBYTE *, struct MsgPort *, BPTR, struct DiskObject *, struct TagItem *); BOOL RemoveAppIcon(struct AppIcon *);
 LONG RawKeyConvert(struct InputEvent *, STRPTR, LONG, APTR);
 #endif
