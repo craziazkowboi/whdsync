@@ -18,13 +18,24 @@
 
 static struct RootNode root; static struct DosInfo info; static struct DosLibrary dosLib;
 struct DosLibrary *DOSBase = &dosLib;
+static BPTR volume(int pi) { static struct DeviceList v[2]; static char *n[2]; if (!n[pi]) { n[pi] = (char *)calloc(1, 16); strcpy(n[pi] + 1, pi ? "PiDisk" : "Work"); n[pi][0] = (char)strlen(n[pi] + 1); v[pi].dl_Name = MKBADDR(n[pi]); } return MKBADDR(&v[pi]); }
 /* the list of drives, disks and assigns DOS keeps */
+static struct DeviceNode *lastDrive; static struct MsgPort ports[16]; static int nPorts = 0;
 static void drive(const char *name) {
-    struct DeviceList *d = (struct DeviceList *)calloc(1, sizeof *d);
+    struct DeviceNode *n = (struct DeviceNode *)calloc(1, sizeof *n); struct DeviceList *d = (struct DeviceList *)n;
+    lastDrive = n; n->dn_Task = &ports[nPorts++ % 16];
     char *b = (char *)calloc(1, 40);
     b[0] = (char)strlen(name); strcpy(b + 1, name);
     d->dl_Name = MKBADDR(b); d->dl_Next = info.di_DevInfo; info.di_DevInfo = MKBADDR(d);
     root.rn_Info = MKBADDR(&info); dosLib.dl_Root = &root;
+}
+/* ...one with a filesystem of its own: 0x50465303 is PFS3, and so on */
+static ULONG fsEnv[8][20]; static struct FileSysStartupMsg fsMsg[8]; static int nFs = 0;
+static void fsdrive(const char *name, ULONG type) {
+    drive(name); fsEnv[nFs][0] = 16; fsEnv[nFs][16] = type; fsMsg[nFs].fssm_Environ = MKBADDR(fsEnv[nFs]); lastDrive->dn_Startup = MKBADDR(&fsMsg[nFs]); nFs++;
+}
+static struct MsgPort *portOf(const char *n) {
+    struct DeviceNode *d; for (d = (struct DeviceNode *)BADDR(info.di_DevInfo); d; d = (struct DeviceNode *)BADDR(d->dn_Next)) { char *b = (char *)BADDR(d->dn_Name); if (!strncmp(n, b + 1, b[0]) && n[(int)b[0]] == ':') return d->dn_Task; } return NULL;
 }
 static void mapname(const char *in, char *out) {
     if (!strncmp(in, "PROGDIR:", 8)) sprintf(out, "./%s", in + 8);
@@ -53,7 +64,7 @@ LONG Rename(STRPTR a, STRPTR b) { char p[512], q[512]; struct stat st; mapname((
 /* A lock knows its path, for the way up. Two disks: the Amiga's, and the Pi's */
 struct NamedLock { struct FileLock fl; char path[512]; };
 static BPTR lockOn(const char *n) { struct NamedLock *l = (struct NamedLock *)calloc(1, sizeof *l);
-  strcpy(l->path, n); l->fl.fl_Volume = !strncmp(n, "PI0:", 4) ? 2 : 1; return MKBADDR(l); }
+  strcpy(l->path, n); l->fl.fl_Volume = volume(!strncmp(n, "PI0:", 4)); return MKBADDR(l); }
 BPTR Lock(STRPTR n, LONG m) { char p[512]; struct stat st; mapname((char *)n, p); return stat(p, &st) == 0 ? lockOn((char *)n) : 0; }
 void UnLock(BPTR l) { free(BADDR(l)); } BPTR DupLock(BPTR l) { return 0; } BPTR CurrentDir(BPTR l) { return 0; }
 BPTR ParentDir(BPTR l) { char p[512], *e; strcpy(p, ((struct NamedLock *)BADDR(l))->path);
@@ -83,9 +94,9 @@ LONG PutDiskObject(STRPTR n, struct DiskObject *d) { char p[600], q[600]; FILE *
 LONG SetProtection(STRPTR n, LONG p) { return 1; } LONG IoErr(void) { return ioErr; }
 LONG SetFileDate(STRPTR n, struct DateStamp *d) { char p[512]; struct utimbuf t; mapname((char *)n, p);
   t.actime = t.modtime = d->ds_Days * 86400L + d->ds_Minute * 60L + d->ds_Tick / 50; return utime(p, &t) == 0; } LONG SetComment(STRPTR n, STRPTR c) { return 1; }
-struct MsgPort *DeviceProc(STRPTR n) { return NULL; }
+struct MsgPort *DeviceProc(STRPTR n) { return portOf((char *)n); } ULONG TypeOfMem(APTR a) { return 1; }
 static long seconds = 0;      /* the time, as the scenario wants it */
-struct DateStamp *DateStamp(struct DateStamp *d) { memset(d, 0, sizeof *d); d->ds_Minute = seconds / 60; d->ds_Tick = seconds % 60 * 50; return d; }
+struct DateStamp *DateStamp(struct DateStamp *d) { memset(d, 0, sizeof *d); d->ds_Days = 17897; d->ds_Minute = seconds / 60; d->ds_Tick = seconds % 60 * 50; return d; }
 LONG Execute(STRPTR s, BPTR a, BPTR b) { return 0; } LONG SystemTagList(STRPTR c, struct TagItem *t) { return -1; }
 static int started = 0;
 struct MsgPort *CreateProc(STRPTR n, LONG p, BPTR s, LONG k) { started++; return (struct MsgPort *)&started; }
@@ -199,9 +210,12 @@ static void fits(const char *kind, const char *s, int max, int *bad) {
 
 int main(int argc, char **argv) {
   const char *scenario = argc > 1 ? argv[1] : "";
+  setbuf(stdout, NULL);
   char cmd[CMD_SIZE], why[LINE_SIZE];
   int i, bad = 0;
   if (!strcmp(scenario, "mount") || !strcmp(scenario, "copy")) { drive("SYS"); drive("DEVS"); drive("L"); drive("Ram Disk"); drive("RAM"); } else drive("PI0");
+  /* most scenarios: a program set up before 0.9.10, in the whdsync folder itself */
+  if (strcmp(scenario, "mount") && strcmp(scenario, "suite") && strcmp(scenario, "folder")) { strcpy(prefBase, "PROGDIR:"); prefBuild[0] = 0; strcpy(prefPiScripts, "whdsync"); }
   v36 = TRUE; SetPaths(); LoadPrefs(); SetConfPaths(); LoadConf(); BuildUI(); NavList(); RefreshTaskPage(); UpdateButtons();
   if (!strcmp(scenario, "nochange")) {
     check("no change: SaveConf succeeds", SaveConf());
@@ -304,7 +318,9 @@ int main(int argc, char **argv) {
     DoAction(ID_SERVER); out("ftp2.grandis.nu: working\r\nDownloads should work.\r\n" RC_SENTINEL "0\r\n"); over();
     check("a server that works is shown as working", serverState == 2 && serverLines == 2);
     DoAction(ID_SERVER); out("python3: can't open file '/home/pi/whdsync/a314_run.py': [Errno 2] No such file or directory\r\n"); over();
-    check("scripts too old or in the wrong folder: it says so", serverState == 3 && strstr(serverLine[0], RUNNER) != NULL);
+    check("scripts too old or in the wrong folder: it says so", said("The Pi has no " RUNNER " in the scripts folder"));
+    check("...and looks in the other usual folder", runState == 1 && strstr(cur->cmd, "/home/pi/whdsync/scripts/a314_run.py start.sh --check-server"));
+    out(RC_SENTINEL "0\r\n"); over(); check("...which it then keeps", !strcmp(T(strPiScripts), "whdsync/scripts")); put(strPiScripts, "whdsync");
     DoAction(ID_SERVER); out("pi: Unknown command\n"); over();
     check("no pi command: it says where to set it", serverState == 3 && strstr(serverLine[0], "Pi command") != NULL);
     /* Stop types Ctrl-C */
@@ -481,7 +497,7 @@ int main(int argc, char **argv) {
     namesDone[0] = 0; askUnseen = 0; DoAction(ID_COPY); out("maximum filename size is now 32\n"); n = started; over();
     check("Cancel: nothing is set, nothing is copied", started == n && runState == 0 && strstr(statusText, "Cancelled") && !namesDone[0]);
     askUnseen = 1; CheckNames(); check("the button on the Tools page asks at any time", runState == 1 && runKind == RUN_NAMES); out("Command not supported by this device\n"); n = started; over();
-    check("not a PFS3 drive: explained, nothing is set", started == n && runState == 0 && ask("not a PFS3 drive"));
+    check("not a PFS3 drive: explained, nothing is set", started == n && runState == 0 && ask("not a PFS drive") && ask("SFS: nothing to do"));
     CheckNames(); out("setfnsize: Unknown command\n"); over();
     check("no setfnsize on this Amiga: a warning, where to get it, and to take only that", runState == 0 && ask("could corrupt the drive") && ask("www.aminet.net") && ask("https://aminet.net/disk/misc/PFS3_53.lha") && ask("Copy ONLY setfnsize"));
     askUnseen = 0; namesDone[0] = 0; DoAction(ID_COPY); out("setfnsize: Unbekannter Befehl\n"); n = started; over();
@@ -493,6 +509,23 @@ int main(int argc, char **argv) {
     check("the change did not take: said, and no endless loop", runState == 0 && ask("still does not take"));
     CheckNames(); seconds += 12; RunTick(); check("no answer in 10 seconds: let go of, and it says so", runState == 0 && ask("did not answer") && strstr(statusText, "not known")); con[0].busy = FALSE;
     namesDone[0] = 0; DoAction(ID_COPY); StopRun(); n = started; over(); check("Stop: the copy does not start either", runState == 0 && started == n && !strcmp(statusText, "Stopped."));
+    /* what the drive has decides */
+    fsdrive("SF", 0x53465300); fsdrive("PF", 0x50465303); fsdrive("FF", 0x444F5303); fsdrive("LF", 0x444F5307); n = started;
+    SetV(cyFsSetting, 0); put(strCopyDest, "SF:Games"); OnChange(strCopyDest); askText = NULL;
+    check("SFS: shown under \"Copy into\" and beside the setting; nothing to do, setfnsize is not asked", NamesReady(ID_COPY) && started == n && !askText && strstr(destNote, "SF: is SFS. Long names are fine") && !strcmp(cyFsSetting->label, "Amiga filesystem (SFS)") && txDest->label == destNote);
+    CheckNames(); check("...the button on the Tools page says so", ask("SFS drive") && ask("only for PFS") && started == n);
+    put(strCopyDest, "LF:"); OnChange(strCopyDest); askText = NULL; check("FFS with long names: the same", NamesReady(ID_COPY) && started == n && !askText && strstr(destNote, "with long names: nothing to do"));
+    put(strCopyDest, "FF:Games"); OnChange(strCopyDest); askUnseen = 2; check("FFS, but names for PFS/SFS: it says so, and asks", NamesReady(ID_COPY) && ask("FF: is an FFS drive") && ask("Set it to FFS") && V(cyFsSetting) == 0 && started == n && strstr(destNote, "On Set-up, choose FFS"));
+    askText = NULL; check("...\"Go on\": not again for this drive", NamesReady(ID_COPY) && !askText);
+    kindDone[0] = 0; askUnseen = 0; check("...Cancel: no copy", !NamesReady(ID_COPY) && !kindDone[0]);
+    askUnseen = 1; check("...yes: the setting is changed, and the note fits", NamesReady(ID_COPY) && V(cyFsSetting) == 1 && AnySettingChanged() && strstr(destNote, "the setting fits") && started == n);
+    put(strCopyDest, "PF:"); OnChange(strCopyDest); askUnseen = 1; askText = NULL;
+    check("PFS, but names for FFS: offers PFS/SFS, and then looks at the length of names", !NamesReady(ID_COPY) && ask("PF: is a PFS drive") && V(cyFsSetting) == 0 && started == n + 1 && !strcmp(cur->cmd, "setfnsize PF:"));
+    out("maximum filename size is now 107\n"); over(); if (runState == 1) over(); n = started;
+    put(strCopyDest, "PF:New"); check("PFS: said under \"Copy into\"", (OnChange(strCopyDest), strstr(destNote, "PF: is PFS. A copy first checks")) && !strcmp(cyFsSetting->label, "Amiga filesystem (PFS)"));
+    put(strCopyDest, "NN:"); OnChange(strCopyDest); check("a drive that is not there", strstr(destNote, "is not there") && !strcmp(cyFsSetting->label, "Amiga filesystem"));
+    put(strCopyDest, "Work:"); OnChange(strCopyDest); check("one that doesn't say", strstr(destNote, "doesn't know"));
+    namesDone[0] = 0; n = started;
     v36 = FALSE; check("on 1.3, where there is no setfnsize, nothing is asked", NamesReady(ID_COPY) && started == n);
   } else if (!strcmp(scenario, "files")) {
     /* PI0:build/retro_rtg was made by the test: a few games, one of them with a
@@ -607,6 +640,53 @@ int main(int argc, char **argv) {
       if (rows > 12) { printf("    page %s: %d rows\n", pageName[i], rows); bad++; }
     }
     check("every page fits a 640 x 200 screen (12 rows)", bad == 0);
+  } else if (!strcmp(scenario, "suite")) {
+    /* PI0: is a folder the test made; the Pi's answers are made up here */
+    const char *no = "python3: can't open file '/x/a314_run.py': [Errno 2] No such file or directory\r\n"; int n;
+#define DONE(rc) (out(RC_SENTINEL rc "\r\n"), over())
+    drive("Work"); strcpy(prefDrive, "PI0:");
+    check("the usual folders", !strcmp(T(strPiHome), "/home/pi") && !strcmp(T(strPiScripts), "whdsync/scripts") && !strcmp(T(strBase), "PI0:whdsync") && !strcmp(T(strBuild), "PI0:whdsync/build"));
+    check("the filesystem and new versions are on the Set-up page, also without Advanced", (cyFsSetting->pages & PB(P_SETUP)) && (cyFsSetting->pages & PB(P_COLL)) && (cyUpdates->pages & PB(P_SETUP)) && (cyUpdates->pages & PB(P_SYS)) && (PAGES_SIMPLE & PB(P_SETUP)));
+    check("newer or not", Newer("0.9.10", "0.9.9") && !Newer("0.9.9", "0.9.10") && !Newer("1.0", "1.0") && Newer("1.0.1", "1.0") && Newer("2", "1.9.9"));
+    FirstLook(); check("at the start it looks, and says so only in the status line", runState == 1 && runKind == RUN_SUITE && strstr(cur->cmd, "/home/pi/whdsync/scripts/a314_run.py start.sh --check-update") && nLog == 0 && !lookDue);
+    out(no); over(); check("no whdsync there: the folder above is tried, as it was before 0.9.10", runState == 1 && strstr(cur->cmd, " /home/pi/whdsync/a314_run.py start.sh --check-update"));
+    out(no); over(); check("not there either: which folder is the drive on the Pi?", runState == 1 && strstr(cur->cmd, " cat /etc/opt/a314/a314fs.conf") && !strcmp(T(strPiScripts), "whdsync/scripts"));
+    out("{\"devs\": {\"PI0\": {\"volume\": \"PiDisk\", \"path\": \"/home/mick\"}}}\r\n"); over(); cur->found = TRUE; over();
+    check("another user on the Pi: his folder", !strcmp(mountPath, "/home/mick") && runState == 1);
+    for (n = 0; n < 4 && runState == 1 && !strstr(cur->cmd, "curl"); n++) { out(no); over(); }
+    check("...is where it is put, without a question", runState == 1 && !askText && !strcmp(T(strPiHome), "/home/mick") && strstr(cur->cmd, "pi bash -c \"mkdir -p /home/mick/whdsync/scripts/.n&&cd /home/mick/whdsync/scripts&&curl -fsSL https://codeload.github.com/craziazkowboi/whdsync/tar.gz/main|tar xzC .n --strip=1&&cp -a .n/. .&&rm -r .n&&echo @@ok&&chown -R --ref=../.. ..\""));
+    check("...in one piece the pi command can hand on, and nothing in it the Amiga's Shell would change", strlen(cur->cmd) < 255 && !strchr(cur->cmd, '$') && !strchr(cur->cmd, '*'));
+    out("bash: line 1: curl: command not found\r\n"); over(); check("no curl: with wget", runState == 1 && strstr(cur->cmd, "wget -qO- https://"));
+    out("@@ok\r\n"); over(); check("then everything that is not a script goes one folder up", runState == 1 && strstr(cur->cmd, "--tidy-install") && strcmp(L(nLog - 2), "@@ok"));
+    system("mkdir -p PI0:whdsync/scripts; touch PI0:whdsync/scripts/start.sh"); DONE("0");
+    check("done: the Set-up page, to choose the filesystem", runState == 0 && page == P_SETUP && strstr(statusText, "Choose the filesystem") && said("whdsync is on the Pi now, in /home/mick/whdsync/scripts"));
+    SetV(cyFsSetting, 1); check("...which can be saved there", SaveConf() && access("PI0:whdsync/retroplay.conf", F_OK) == 0);
+    /* a newer version */
+    DoAction(ID_TOOL + 9); askUnseen = 0; check("the button on the Tools page", runState == 1 && strstr(cur->cmd, "--check-update"));
+    out("@@whdsync-release=" APP_RELEASE "," APP_RELEASE "\r\n"); askText = NULL; DONE("0"); check("nothing newer: it says so", strstr(statusText, APP_RELEASE " is the newest version") && !askText && !said("@@whdsync"));
+    DoAction(ID_TOOL + 9); out("@@whdsync-release=" APP_RELEASE ",9.9.1\r\n"); DONE("0"); check("a newer one: both versions, and a question", ask("9.9.1") && ask("The Pi has " APP_RELEASE) && runState == 0);
+    askUnseen = 1; DoAction(ID_TOOL + 9); out("@@whdsync-release=" APP_RELEASE ",9.9.1\r\n"); DONE("0"); check("...yes: the Pi installs it", runState == 1 && strstr(cur->cmd, "start.sh --update-suite"));
+    askText = NULL; DONE("3"); check("that fails: said, and this program stays", strstr(statusText, "not installed") && !wantQuit && !askText);
+    /* the new program, on the Pi's drive; ours is a file in this drawer */
+    system("echo 9.9.1 > PI0:whdsync/VERSION; { printf '\\000\\000\\003\\363'; head -c 60000 /dev/zero; printf '$VER: A314RetroplayGUI 9.9.1 (1.1.2030)'; } > PI0:whdsync/A314RetroplayGUI; echo old > A314RetroplayGUI");
+    DoAction(ID_TOOL + 9); out("@@whdsync-release=" APP_RELEASE ",9.9.1\r\n"); DONE("0"); DONE("0");
+    check("it works: this program is replaced as well, and started again on a yes", ask("start the new one") && wantQuit && restartNow && system("cmp -s PI0:whdsync/A314RetroplayGUI A314RetroplayGUI") == 0 && access("A314RetroplayGUI.new", F_OK) != 0);
+    wantQuit = restartNow = FALSE; system("echo old > A314RetroplayGUI"); askUnseen = 0; askText = NULL;
+    DoAction(ID_TOOL + 9); out("@@whdsync-release=9.9.1,9.9.1\r\n"); DONE("0"); check("only the scripts are newer: asks first", ask("Replace it") && !wantQuit && system("grep -q old A314RetroplayGUI") == 0);
+    system("echo rubbish > PI0:whdsync/A314RetroplayGUI"); askUnseen = 1; DoAction(ID_TOOL + 9); out("@@whdsync-release=9.9.1,9.9.1\r\n"); DONE("0");
+    check("...a file that is no such program is never taken", !wantQuit && system("grep -q old A314RetroplayGUI") == 0 && said("no usable"));
+    SetV(cyUpdates, 1); askText = NULL; LookForNew(TRUE); out("@@whdsync-release=" APP_RELEASE ",9.9.2\r\n"); DONE("0"); check("\"by themselves\": no question", !askText && runState == 1 && strstr(cur->cmd, "--update-suite")); StopRun(); over();
+    /* looking by itself: once a day */
+    SetV(cyUpdates, 0); n = started; lookDue = TRUE; FirstLook(); check("the same day: not again", started == n);
+    prefLooked = -1; SetV(cyUpdates, 2); FirstLook(); check("\"Don't look\": never", started == n);
+    system("echo " APP_RELEASE " > PI0:whdsync/VERSION"); SetV(cyUpdates, 0); FirstLook(); check("the next day it does", started == n + 1); n = nLog; CopyStr(before, "What it said", sizeof before); out("ftp trouble\r\n@@whdsync-release=" APP_RELEASE ",-\r\n"); DONE("3"); check("...GitHub does not answer: nothing is said about it", !strcmp(statusText, "What it said") && nLog == n);
+    LookForNew(TRUE); askUnseen = 0; askText = NULL; out("Unknown option\r\n"); DONE("0"); check("scripts from before they could say their version: offered too", ask("older than this program"));
+    LookForNew(TRUE); seconds += 61; RunTick(); check("no answer in a minute: let go of", runState == 0); con[0].busy = con[1].busy = FALSE;
+    /* scripts in some other drawer of the drive */
+    system("rm -r PI0:whdsync; mkdir -p PI0:tools/scripts PI0:/tools; touch PI0:tools/scripts/start.sh"); suiteMade = FALSE; otherDone[0] = 0; askText = NULL; askUnseen = 1; seconds = 0; SetV(cyUpdates, S("UPDATE_CHECK")->init);
+    DoAction(ID_START); out(no); over(); out(no); over();
+    check("another drawer of the Pi's drive has them: that one is offered, and Start goes on", askText && !strcmp(T(strPiScripts), "tools/scripts") && runState == 1 && runKind == RUN_TASK && strstr(cur->cmd, "/home/mick/tools/scripts/a314_run.py")); over();
+    put(strPiScripts, "a folder/scripts"); system("rm -r PI0:tools PI0:/tools"); otherDone[0] = 0; DoAction(ID_STATUS); out(no); over(); out(no); over(); check("a folder with a space: said", runState == 0 && ask("has a space in it"));
   } else if (!strcmp(scenario, "show")) {
     /* a window, all of the screen, a screen of its own, a small window, in the
        background: before, during and after a run, on screens of three sizes */

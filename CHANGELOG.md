@@ -1,5 +1,33 @@
 # Changelog
 
+## 0.9.10 - 2026-12-31
+
+### Added
+- **Filesystem on the Set-up page**, also without Advanced: PFS/SFS or FFS.
+- **SFS.** It is chosen together with PFS and has the same long names, but needs
+  no `setfnsize`: that is now only asked for a PFS drive. In retroplay.conf,
+  `FILESYSTEM="sfs"` does the same as `pfs` without the reminder at the end of a
+  run; `--sfs` is there too. Changing between the two builds nothing again.
+- **The drive's filesystem is recognised.** The window sees whether the drive in
+  "Copy into" is PFS, SFS or FFS, shows it there and beside the setting, and
+  offers to change the setting when the two don't go together.
+- **whdsync is put on the Pi by the Amiga program** when it isn't there, from this
+  repository. All you need to begin with is `A314RetroplayGUI`.
+- **New versions are installed for you.** Once a day the Amiga program looks on
+  GitHub, and offers to install a newer version on the Pi and on the Amiga; it
+  then starts itself again. "New versions" on the Set-up page: ask first, by
+  themselves, or don't look.
+- `./start.sh --update-suite` installs the newest version anywhere, and
+  `--previous-version` goes back. `UPDATE_CHECK="auto"` does it after a run.
+- A file `VERSION`.
+
+### Changed
+- The usual folders are now `/home/pi/whdsync`, with the scripts in
+  `/home/pi/whdsync/scripts` and the collections in `PI0:whdsync/build`. A
+  whdsync in the earlier place is found and used as it is.
+- `--check-update` looks at the repository itself instead of its releases, and
+  offers to install what it finds when you are at a terminal.
+
 ## 0.9.9 - 2026-12-26
 
 ### Added

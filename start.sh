@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# retroplay-suite: 2026.12.26.4   (every script in the set must carry the same stamp)
+# retroplay-suite: 2026.12.31.1   (every script in the set must carry the same stamp)
 # Started as "sh all.sh"? On a Mac that is bash; on Linux it is a smaller shell
 # that stops with "Syntax error". Either way, carry on in bash. (Plain sh only up to here.)
 case "${BASH_VERSION:-}:${SHELLOPTS:-}" in :*|*posix*) [ -n "${RP_IN_BASH:-}" ] || { RP_IN_BASH=1; export RP_IN_BASH; exec bash "$0" ${1+"$@"}; } ;; esac; unset RP_IN_BASH
@@ -97,7 +97,7 @@ show_usage_and_exit() {
   echo "Choosing what to build"
   echo "  --aga --ecs --rtg --aga-laced --ecs-laced --set NAME"
   echo "  --dest PATH           Build somewhere other than the configured folder."
-  echo "  --ffs --pfs           Amiga filename limits (PFS is the default)."
+  echo "  --ffs --pfs --sfs     Amiga filename limits (PFS/SFS, 106 characters, is the default)."
   echo "  --no-amiga-names      Skip the Amiga-safe names clean-up at the end of this run"
   echo "                        (on by default; AMIGA_NAMES in retroplay.conf)."
   echo
@@ -123,7 +123,7 @@ show_usage_and_exit() {
   echo "  --extract --merge --sort     One stage only, outside the queue."
   echo "  --art LIST --demo-art LIST --report-missing FILE"
   echo "  --skipchk --skip-variant-sort --detox --no-detox --amiga-names"
-  echo "  --install-missing-tools --check-update --test-notify"
+  echo "  --install-missing-tools --check-update --update-suite --previous-version --test-notify"
   echo "  --quiet --verbose --debug --color=auto|always|never --version"
   echo
   echo "  $(basename "$0") --help advanced      what each advanced option does"
@@ -182,7 +182,10 @@ show_usage_and_exit() {
       echo "                        answer and so on, and what to do. Exit code 0 means"
       echo "                        downloads will work, 3 that they would not."
       echo "  --doctor --offline    The setup check without asking the server."
-      echo "  --check-update        Ask GitHub whether a newer release exists."
+      echo "  --check-update        Ask GitHub whether a newer version exists. Installs nothing."
+      echo "  --update-suite        Download the newest version of whdsync itself from GitHub"
+      echo "                        and install it. Settings and collections are not touched."
+      echo "  --previous-version    Go back to the version before the last --update-suite."
       echo "                        It only reports; it never downloads or runs anything."
       echo "  --test-notify         Send a test notification."
       echo "  --quiet               Errors, warnings and the final result only."
@@ -499,8 +502,8 @@ while [ $# -gt 0 ]; do
       SORT_OPT="--ffs"
       shift
       ;;
-    --pfs)
-      SORT_OPT="--pfs"
+    --pfs|--sfs)
+      SORT_OPT="$1"
       shift
       ;;
     -d|--dest)
@@ -583,9 +586,34 @@ while [ $# -gt 0 ]; do
       exit "$st"
       ;;
     --check-update)
-      rp_check_for_update force
-      echo "(Asked $RP_UPDATE_CHECK_URL - nothing was downloaded.)"
+      rp_check_for_update asked
+      if [ "${RP_A314:-0}" = "1" ]; then             # for the window on the Amiga
+        echo "@@whdsync-release=$RP_RELEASE,${RP_NEWEST:--}"
+      fi
+      if [ -z "$RP_NEWEST" ]; then echo "GitHub could not be reached, or did not say what the newest version is."; exit "$RP_EXIT_REMOTE"; fi
+      [ "$(rp_version_cmp "$RP_NEWEST" "$RP_RELEASE")" = "1" ] || echo "whdsync $RP_RELEASE is the newest version."
+      if [ "$(rp_version_cmp "$RP_NEWEST" "$RP_RELEASE")" = "1" ] && rp_is_interactive; then
+        printf 'Install it now? (y/n) [n]: '
+        read -r _reply
+        case "$_reply" in [Yy]*) exec "$BASH" "$SCRIPT_DIR/start.sh" --update-suite ;; esac
+      fi
       exit 0
+      ;;
+    --update-suite)
+      rp_lock_for_stage "start.sh --update-suite"
+      rp_update_suite "${2:-}"; st=$?
+      rp_lock_release
+      exit "$st"
+      ;;
+    --tidy-install)
+      rp_tidy_install
+      exit $?
+      ;;
+    --previous-version)
+      rp_lock_for_stage "start.sh --previous-version"
+      rp_previous_version; st=$?
+      rp_lock_release
+      exit "$st"
       ;;
     --test-notify)
       rp_test_notify

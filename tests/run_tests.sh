@@ -1298,7 +1298,7 @@ check "a part-finished setup is cleared before starting again" \
   'grep -q "previous setup didn.t finish" "$T/setupagain.log" && ! grep -q "half written" "$SU/retroplay.conf"'
 
 
-section "48. Release check (report only) and artwork priority per variant"
+section "48. New versions from GitHub, and artwork priority per variant"
 UC="$T/updchk"; setup mkdir -p "$UC/bin"
 cat > "$UC/bin/curl" << 'EOF'
 #!/bin/sh
@@ -1306,13 +1306,20 @@ case "$*" in
   *newer*) echo '{"tag_name":"v9.9"}' ;;
   *junk*)  echo '{"tag_name":"v1.0; rm -rf /"}' ;;
   *older*) echo '{"tag_name":"v0.1"}' ;;
+  *api/plain*) echo '9.10' ;;
+  *raw.githubusercontent.com/craziazkowboi/whdsync/main/VERSION*) [ -f "$UPD_NEW/VERSION" ] || exit 22; cat "$UPD_NEW/VERSION" ;;
+  *codeload.github.com/craziazkowboi/whdsync/tar.gz/refs/heads/main*)
+    while [ $# -gt 0 ]; do [ "$1" = "-o" ] && out="$2"; shift; done
+    [ -f "$UPD_NEW/new.tar.gz" ] || exit 22; cp "$UPD_NEW/new.tar.gz" "$out" ;;
   *) exit 22 ;;
 esac
 EOF
 chmod +x "$UC/bin/curl"
 upd() { PATH="$UC/bin:$PATH" bash -c "SCRIPT_DIR=$ROOT; . $ROOT/lib.sh; rp_load_config >/dev/null 2>&1; RP_UPDATE_CHECK_URL='$1'; rm -f \"\$RP_STATE_DIR/update_last_check\"; rp_check_for_update force" 2>&1; }
 check "a newer release is reported, with the address and the commands" \
-  'upd https://api/newer | grep -q "A newer release is available: 9.9" && upd https://api/newer | grep -q "releases"'
+  'upd https://api/newer | grep -q "A newer release is available: 9.9" && upd https://api/newer | grep -q "start.sh --update-suite"'
+check "...also from a file with nothing but the number, and 9.10 is newer than 9.9" \
+  'upd https://api/plain | grep -q "A newer release is available: 9.10" && [ "$(bash -c "SCRIPT_DIR=$ROOT; . $ROOT/lib.sh; rp_version_cmp 9.10 9.9")" = 1 ]'
 check "nothing is downloaded or run - it only prints" \
   '! upd https://api/newer | grep -qi "unzip -o whdsync.zip &&.*executed" && [ ! -e "$ROOT/whdsync.zip" ]'
 check "a tag containing shell commands is ignored" '[ -z "$(upd https://api/junk)" ]'
@@ -1320,6 +1327,67 @@ check "an older release says nothing" '[ -z "$(upd https://api/older)" ]'
 check "a non-HTTPS address is refused outright" '[ -z "$(upd http://api/newer)" ]'
 check "UPDATE_CHECK=no turns it off" \
   '[ -z "$(PATH="$UC/bin:$PATH" bash -c "SCRIPT_DIR=$ROOT; . $ROOT/lib.sh; rp_load_config >/dev/null 2>&1; RP_UPDATE_CHECK=no; RP_UPDATE_CHECK_URL=https://api/newer; rp_check_for_update force")" ]'
+
+# --- installing it ---
+# A made-up GitHub: version 99.1 of the suite in a tar.gz, as codeload sends it.
+UPD_NEW="$T/updnew"; export UPD_NEW
+newsuite() {   # newsuite <version> : the archive, from the present files
+    rm -rf "$UPD_NEW"; mkdir -p "$UPD_NEW/whdsync-main/.github" "$UPD_NEW/whdsync-main/tests" "$UPD_NEW/whdsync-main/docs"
+    cp "$ROOT"/*.sh "$REPO"/*.py "$UPD_NEW/whdsync-main/"
+    sed -i.bak 's/^RP_RELEASE="[^"]*"/RP_RELEASE="'"$1"'"/' "$UPD_NEW/whdsync-main/lib.sh"; rm -f "$UPD_NEW/whdsync-main"/*.bak
+    echo "$1" > "$UPD_NEW/whdsync-main/VERSION"; echo "$1" > "$UPD_NEW/VERSION"
+    echo "read me $1" > "$UPD_NEW/whdsync-main/README.md"; echo "program $1" > "$UPD_NEW/whdsync-main/A314RetroplayGUI"
+    echo x > "$UPD_NEW/whdsync-main/whdsync.zip"; echo x > "$UPD_NEW/whdsync-main/.github/x"; echo t > "$UPD_NEW/whdsync-main/tests/run_tests.sh"
+    chmod +x "$UPD_NEW/whdsync-main"/*.sh; chmod -x "$UPD_NEW/whdsync-main/sort.sh"
+}
+packsuite() { ( cd "$UPD_NEW" && tar -czf new.tar.gz whdsync-main ); }
+oldsuite() {   # oldsuite <folder> [scripts] : an installed suite with settings
+    rm -rf "$1"; mkdir -p "$1/${2:-.}" "$1/build"
+    cp "$ROOT"/*.sh "$REPO"/*.py "$1/${2:-.}/"
+    printf 'VARIANTS="ecs"\n' > "$1/retroplay.conf"; echo mine > "$1/build/game"; echo "read me old" > "$1/README.md"
+}
+upsuite() { ( cd "$1" && PATH="$UC/bin:$PATH" bash ./start.sh "${@:2}" ) > "$T/upsuite.log" 2>&1; }
+rel_of() { sed -n 's/^RP_RELEASE="\([^"]*\)".*/\1/p' "$1/lib.sh"; }
+US="$T/upsuite"; HAVE="$(rel_of "$ROOT")"
+newsuite 99.1; packsuite; oldsuite "$US"
+upsuite "$US" --update-suite; st=$?
+check "--update-suite installs the newer version" '[ "$st" -eq 0 ] && [ "$(rel_of "$US")" = 99.1 ] && [ "$(cat "$US/A314RetroplayGUI")" = "program 99.1" ] && [ "$(cat "$US/VERSION")" = 99.1 ]'
+check "...settings and collections are not touched, and nothing is left lying about" \
+  '[ "$(cat "$US/retroplay.conf")" = "VARIANTS=\"ecs\"" ] && [ "$(cat "$US/build/game")" = mine ] && [ ! -e "$US/whdsync.zip" ] && [ ! -e "$US/.github" ] && [ ! -e "$US/.retroplay/update_work" ] && [ -z "$(find "$US" -name "*.rpnew")" ]'
+check "...every script can be started" '[ -x "$US/sort.sh" ] && [ -x "$US/a314_run.py" ]'
+upsuite "$US" --update-suite; check "a second time there is nothing to do" '[ $? -eq 2 ] || grep -q "is the newest version" "$T/upsuite.log"'
+upsuite "$US" --previous-version; check "--previous-version goes back" '[ "$(rel_of "$US")" = "$HAVE" ] && [ "$(cat "$US/README.md")" = "read me old" ] && [ "$(cat "$US/retroplay.conf")" = "VARIANTS=\"ecs\"" ]'
+oldsuite "$US" scripts; upsuite "$US/scripts" --update-suite
+check "scripts in scripts/: they are replaced there, the rest in the main folder" \
+  '[ "$(rel_of "$US/scripts")" = 99.1 ] && [ "$(cat "$US/README.md")" = "read me 99.1" ] && [ -f "$US/A314RetroplayGUI" ] && [ -f "$US/scripts/tests/run_tests.sh" ] && [ ! -e "$US/lib.sh" ] && [ ! -e "$US/scripts/README.md" ]'
+refused() { [ "$(rel_of "$US")" = "$HAVE" ] && [ "$(cat "$US/README.md")" = "read me old" ] && [ ! -e "$US/.retroplay/update_work" ] && grep -q "$1" "$T/upsuite.log"; }
+newsuite 99.1; echo 'if then' >> "$UPD_NEW/whdsync-main/merge.sh"; packsuite; oldsuite "$US"; upsuite "$US" --update-suite; st=$?
+check "a damaged script in the download: refused, nothing is changed" '[ "$st" -eq 5 ] && refused "merge.sh is damaged"'
+newsuite 99.1; sed -i.bak 's/^# retroplay-suite: [^ ]*/# retroplay-suite: 1.2/' "$UPD_NEW/whdsync-main/all.sh"; packsuite; upsuite "$US" --update-suite
+check "...or one of another version" 'refused "all.sh is of another version"'
+newsuite 99.1; rm "$UPD_NEW/whdsync-main/a314_run.py"; packsuite; upsuite "$US" --update-suite; check "...or one that is missing" 'refused "a314_run.py is not in it"'
+newsuite 99.1; packsuite; echo 99.2 > "$UPD_NEW/VERSION"; upsuite "$US" --update-suite; check "...or not the version that was announced" 'refused "it is version 99.1, not 99.2"'
+newsuite 99.1; packsuite; head -c 9000 "$UPD_NEW/new.tar.gz" > "$UPD_NEW/cut"; mv "$UPD_NEW/cut" "$UPD_NEW/new.tar.gz"; upsuite "$US" --update-suite; check "...or half of it" 'refused "the archive is damaged"'
+newsuite 99.1; ln -s /etc/passwd "$UPD_NEW/whdsync-main/link"; packsuite; upsuite "$US" --update-suite; check "...or with a link in it" 'refused "it holds links"'
+newsuite 99.1; upsuite "$US" --update-suite; st=$?; check "GitHub breaks off: said, nothing is changed" '[ "$st" -eq 3 ] && refused "The download failed"'
+rm -rf "$UPD_NEW"; upsuite "$US" --update-suite; st=$?; check "GitHub can't be reached: the same" '[ "$st" -eq 3 ] && refused "could not be reached"'
+newsuite 99.1; packsuite; mkdir "$US/.git"; upsuite "$US" --update-suite; st=$?; check "a git clone is left to git" '[ "$st" -eq 4 ] && refused "git pull"'; rmdir "$US/.git"
+printf '#!/bin/sh\ncase "$*" in *sort.sh.rpnew*) [ -e "%s/once" ] || { : > "%s/once"; exit 1; } ;; esac\nexec /bin/mv "$@"\n' "$UPD_NEW" "$UPD_NEW" > "$UC/bin/mv"; chmod +x "$UC/bin/mv"
+upsuite "$US" --update-suite; st=$?; rm -f "$UC/bin/mv"
+check "a file that can't be replaced half way: the old version is put back whole" \
+  '[ "$st" -eq 4 ] && refused "the present one was put back" && [ -z "$(cd "$US" && for f in *.sh; do cmp -s "$f" "$ROOT/$f" || echo "$f"; done)" ]'
+upsuite "$US" --check-update; check "--check-update installs nothing" '[ "$(rel_of "$US")" = "$HAVE" ] && grep -q "A newer release is available: 99.1" "$T/upsuite.log" && ! grep -q "@@" "$T/upsuite.log"'
+RP_A314=1 upsuite "$US" --check-update; check "...and tells the window on the Amiga both versions" 'grep -qx "@@whdsync-release=$HAVE,99.1" "$T/upsuite.log"'
+mkdir -p "$US/scripts/docs"; cp "$ROOT"/*.sh "$REPO"/*.py "$US/scripts/"; rm -f "$US"/*.sh "$US"/*.py; for f in README.md VERSION A314RetroplayGUI retroplay.conf.example whdsync.zip other; do echo new > "$US/scripts/$f"; done
+upsuite "$US/scripts" --tidy-install
+check "--tidy-install: what is not a script goes one folder up" \
+  '[ "$(cat "$US/README.md" "$US/VERSION" "$US/A314RetroplayGUI" "$US/retroplay.conf.example" | sort -u)" = new ] && [ -d "$US/docs" ] && [ ! -e "$US/scripts/README.md" ] && [ ! -e "$US/scripts/whdsync.zip" ] && [ -f "$US/scripts/other" ] && [ -f "$US/scripts/lib.sh" ] && [ "$(cat "$US/retroplay.conf")" = "VARIANTS=\"ecs\"" ]'
+# --- SFS ---
+sfs() { bash -c "SCRIPT_DIR=$ROOT; . $ROOT/lib.sh; rp_load_config >/dev/null 2>&1; RP_FILESYSTEM=$1; $2" 2>&1; }
+check "FILESYSTEM=sfs: no reminder about setfnsize, and no reason to build again" \
+  '[ -z "$(sfs sfs rp_pfs_reminder)" ] && sfs pfs rp_pfs_reminder | grep -q "SFS: nothing to do" && [ "$(sfs sfs rp_config_fingerprint)" = "$(sfs pfs rp_config_fingerprint)" ] && [ "$(sfs ffs rp_config_fingerprint)" != "$(sfs pfs rp_config_fingerprint)" ]'
+mkdir -p "$T/sfs/WHDLoad"; ( cd "$ROOT" && RP_CHILD=1 ./sort.sh --sfs --dest "$T/sfs" --called-from-all ) > "$T/sfs.log" 2>&1
+check "sort.sh --sfs: the same limit as PFS" 'grep -q "compliant (PFS/SFS)" "$T/sfs.log" && grep -q "^PFS_LIMIT=106" "$ROOT/sort.sh"'
 
 AP="$T/artprio"; setup mkdir -p "$AP"
 cp "$ROOT"/*.sh "$REPO"/*.py "$AP/"
@@ -2710,8 +2778,12 @@ check "token=/key= style values are hidden anywhere" '! grep -q abc123 "$T/red.t
 check "e-mail addresses are hidden anywhere" '! grep -q "me@example.org" "$T/red.txt"'
 
 section "113. The A314 GUI only sends options start.sh accepts"
+_rel="$(sed -n 's/^RP_RELEASE="\([^"]*\)".*/\1/p' "$ROOT/lib.sh")"
+check "one version everywhere: lib.sh, VERSION, the program and its source" \
+  '[ "$(cat "$REPO/VERSION")" = "$_rel" ] && grep -q "^#define APP_RELEASE *\"$_rel\""  "$REPO/a314_retroplay_gui.c" && grep -q "VER: A314RetroplayGUI $_rel (" "$REPO/a314_retroplay_gui.c" && grep -aq "VER: A314RetroplayGUI $_rel (" "$REPO/A314RetroplayGUI"'
 for o in $(grep -o 'ADD(" --[a-z-]*' "$REPO/a314_retroplay_gui.c" | sed 's/ADD(" //' | sort -u) \
-         $(sed -n '/^static const struct Tool tools/,/NULL, NULL, NULL/p' "$REPO/a314_retroplay_gui.c" | grep -o '", "--[a-z-]*' | sed 's/", "//'); do
+         $(sed -n '/^static const struct Tool tools/,/NULL, NULL, NULL/p' "$REPO/a314_retroplay_gui.c" | grep -o '", "--[a-z-]*' | sed 's/", "//') \
+         $(grep -o 'BuildInfo(cmd, sizeof cmd, "--[a-z-]*' "$REPO/a314_retroplay_gui.c" | sed 's/.*"//' | sort -u); do
   check "start.sh accepts $o" "grep -qE -- '(^ *|\\|)$o(\\)|\\|)' \"\$ROOT/start.sh\""
 done
 check "the tools (Status, Check server and the rest) never trigger the copy to the Amiga" \
@@ -3214,7 +3286,7 @@ if command -v cc >/dev/null 2>&1; then
       '[ "$(grep -c PASS "$T/gh_cmd.log")" -eq 9 ] && ! grep -q FAIL "$T/gh_cmd.log"'
     gh server
     check "Check server: the answer, good or bad, is shown with its reason; Stop types Ctrl-C" \
-      '[ "$(grep -c PASS "$T/gh_server.log")" -eq 17 ] && ! grep -q FAIL "$T/gh_server.log"'
+      '[ "$(grep -c PASS "$T/gh_server.log")" -eq 19 ] && ! grep -q FAIL "$T/gh_server.log"'
     grep FAIL "$T/gh_server.log" | sed 's/^/      /'
     gh stuck
     check "a run that will not end: Stop frees the buttons all the same, and the next run works" \
@@ -3244,7 +3316,7 @@ if command -v cc >/dev/null 2>&1; then
       '[ "$(tr "\n" "|" < "$T/gh_entries2.log")" = "Mount DEVS:DOSDrivers/PI1|Mount PI1: FROM DEVS:Mountlist|Mount PI1: FROM RAM:whdsync-mountlist|" ]'
     rm -f "$MP/L:a314fs" "$MP/DEVS:Mountlist" "$MP/DEVS:DOSDrivers/PI1"; gh_at "$MP" entries entries3
     check "...and none that can't work, without the A314's files" '[ ! -s "$T/gh_entries3.log" ]'
-    for o in ":/home/pi|whdsync" "/home/pi/whdsync:/home/pi|whdsync" "/home/mick/games/whdsync:/home/mick|games/whdsync" "/mnt/usb/w:/home/pi|/mnt/usb/w"; do
+    for o in ":/home/pi|whdsync/scripts" "/home/pi/whdsync:/home/pi|whdsync" "/home/mick/games/whdsync:/home/mick|games/whdsync" "/mnt/usb/w:/home/pi|/mnt/usb/w"; do
       GF="$T/guifolder"; rm -rf "$GF"; mkdir -p "$GF"; [ -z "${o%%:*}" ] || echo "PI_SCRIPTS=${o%%:*}" > "$GF/A314RetroplayGUI.prefs"
       gh_at "$GF" folder folder
       check "the folder on the Pi, set before as '${o%%:*}', becomes ${o#*:}" 'grep -q "^${o#*:}|pi python3 " "$T/gh_folder.log" && ! grep -q FAIL "$T/gh_folder.log"'
@@ -3257,8 +3329,13 @@ if command -v cc >/dev/null 2>&1; then
     grep FAIL "$T/gh_own.log" | sed 's/^/      /'
     gh_at "$OP" names names
     check "PFS: setfnsize is asked before a copy, set to 107 only on a yes, and missed with a warning" \
-      '[ "$(grep -c PASS "$T/gh_names.log")" -eq 25 ] && ! grep -q FAIL "$T/gh_names.log"'
+      '[ "$(grep -c PASS "$T/gh_names.log")" -eq 36 ] && ! grep -q FAIL "$T/gh_names.log"'
     grep FAIL "$T/gh_names.log" | sed 's/^/      /'
+    # whdsync itself: put on a Pi that has none, and kept up to date, here and there
+    GS="$T/guisuite"; setup mkdir -p "$GS/PI0:"; gh_at "$GS" suite suite
+    check "no whdsync on the Pi: it is fetched from GitHub; a newer one is offered, checked, and installed on both sides" \
+      '[ "$(grep -c PASS "$T/gh_suite.log")" -eq 31 ] && ! grep -q FAIL "$T/gh_suite.log"'
+    grep FAIL "$T/gh_suite.log" | sed 's/^/      /'
     # The copy itself, on real files: read-only ones, cut names, a full drive
     FP="$T/guifiles"; FB="$FP/PI0:build/retro_rtg/WHDLoad"; FL=AVeryLongGameNameWithoutAnySpaces
     setup mkdir -p "$FB/Games/A/Alpha/data" "$FB/Games/B/Beta" "$FB/Demos/L/$FL" "$FB/Games/L/TwentyEightLettersForAName12" "$FB/Games/A/Alpha/ADrawerWithTwentyEightChars_" "$FP/PI0:build/retro_rtg/HD_Loaders" "$FP/Work:G" "$FP/Short:G"

@@ -881,6 +881,16 @@ Text:			| graphics.library, -60
 	movem.l (%sp)+,%a6
 	rts
 
+	.globl TypeOfMem
+TypeOfMem:			| exec.library, -534
+	movem.l %a6,-(%sp)
+	move.l 8(%sp),%a1
+	move.l SysBase,%a6
+	jsr -534(%a6)
+	move.l %d0,%a0
+	movem.l (%sp)+,%a6
+	rts
+
 	.globl UnLock
 UnLock:			| dos.library, -90
 	movem.l %a6,-(%sp)

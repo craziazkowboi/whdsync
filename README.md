@@ -16,7 +16,7 @@ downloads/            →  extract  →  artwork  →  sort  →  build/retro_ag
 - **On a Mac or a Linux computer** (a Raspberry Pi, a Pi Zero 2 W included), you run it from a terminal, and copy the finished collection to your Amiga.
 - **Safe by design.** It never deletes a collection until its replacement is ready, never overwrites artwork you changed yourself, and stops rather than guessing.
 - **Looks after itself.** A tool that is missing is installed before a run needs it, and a run nobody is watching never stops to wait for an answer.
-- **Tested.** 1017 automated tests plus 256 option checks, run offline on every change. GitHub Actions runs them on Ubuntu and on macOS (bash 3.2), with ShellCheck.
+- **Tested.** 1044 automated tests plus 260 option checks, run offline on every change. GitHub Actions runs them on Ubuntu and on macOS (bash 3.2), with ShellCheck.
 
 ---
 
@@ -70,17 +70,17 @@ Which parts apply to you?
 
 ### 1. Get the files
 
-**With an A314, from the Amiga.** Open a Shell on the Amiga and type these three lines. They download whdsync to the Pi's drive and unpack it there:
+**With an A314, from the Amiga.** You only need the Amiga program; it puts everything else on the Pi by itself. Open a Shell on the Amiga and type these three lines, which download the program and its icon to the Pi's drive:
 
 ```
 cd PI0:
-pi wget -nv -O whdsync.zip https://raw.githubusercontent.com/craziazkowboi/whdsync/main/whdsync.zip
-pi python3 -m zipfile -e whdsync.zip .
+pi wget -nv -O A314RetroplayGUI https://raw.githubusercontent.com/craziazkowboi/whdsync/main/A314RetroplayGUI
+pi wget -nv -O A314RetroplayGUI.info https://raw.githubusercontent.com/craziazkowboi/whdsync/main/A314RetroplayGUI.info
 ```
 
-(`PI0:` is the Pi's drive on the Amiga; if yours has another name, use that. If the Amiga says it doesn't know `PI0:`, type `mount PI0: from DEVS:a314fs-mountlist` first. The dot at the end of the last line belongs there.) You now have a drawer `PI0:whdsync`, with everything in it, the Amiga program too. The same three lines fetch a newer version later; your settings and your games stay as they are. If you keep the Amiga program somewhere else (step 2), copy the new one there as well.
+(`PI0:` is the Pi's drive on the Amiga; if yours has another name, use that. If the Amiga says it doesn't know `PI0:`, type `mount PI0: from DEVS:a314fs-mountlist` first.) Or take both files out of [`whdsync.zip`](https://github.com/craziazkowboi/whdsync/raw/main/whdsync.zip) and copy them to the Amiga any way you like.
 
-If you'd rather not use a Shell: download [`whdsync.zip`](https://github.com/craziazkowboi/whdsync/raw/main/whdsync.zip) on any computer, unpack it, and copy the whole `whdsync` folder to the Pi's drive.
+When the program starts and finds no whdsync on the Pi, it [downloads it from here and puts it there](#on-the-pi): the main folder is `/home/pi/whdsync`, the scripts are in `/home/pi/whdsync/scripts`, and the finished games will be in `PI0:whdsync/build`.
 
 **On a Mac or a Linux computer**, in a terminal:
 
@@ -107,11 +107,11 @@ whdsync has two parts, and they live on two different computers:
 
 **The scripts (A314 Pi / Linux / Mac OSX).** Everything they make (downloads, artwork, finished collections, logs) goes **inside the `whdsync` folder**, unless you point the collection at another drive, so put it where there is space:
 
-- **A314:** on the Pi's drive, as `PI0:whdsync`. The three lines in step 1 have already done that. The Amiga has to see this folder, because the settings and the finished games are in it.
+- **A314:** `/home/pi/whdsync`, with the scripts in `/home/pi/whdsync/scripts`. The program puts them there. On the Amiga this folder is `PI0:whdsync`, and the finished collections are in `PI0:whdsync/build`. The Amiga has to see it, because the settings and the finished games are in it.
 - **Linux, or a Pi without an A314:** for example `/home/pi/whdsync`.
 - **Mac OSX:** for example `~/Amiga/whdsync`. Avoid folders that iCloud keeps in step, such as Desktop and Documents.
 
-**The Amiga program (A314 only).** Drag `A314RetroplayGUI` from `PI0:whdsync` to wherever you want it on the Amiga; the icon comes along. You can also leave it in `PI0:whdsync` and start it from there. It keeps its own few settings in a small file beside itself, so the drawer must not be write-protected.
+**The Amiga program (A314 only).** Drag `A314RetroplayGUI` from the Pi's drive to wherever you want it on the Amiga; the icon comes along. You can also leave it where it is and start it from there. It keeps its own few settings in a small file beside itself, so the drawer must not be write-protected.
 
 ---
 
@@ -125,25 +125,27 @@ With an [A314](https://github.com/niklasekstrom/a314) bridge, the Pi inside your
 
 ### You don't need to know Linux
 
-Once the files are on the Pi's drive (the three lines in [step 1](#1-get-the-files)), everything is done from this window on the Workbench. You never have to log in to the Pi.
+Once you have the program (the three lines in [step 1](#1-get-the-files)), everything is done from this window on the Workbench. You never have to log in to the Pi.
 
 ### What the program does for you
 
 | | Who does it |
 |---|---|
-| Put the `whdsync` folder on the Pi's drive | **You**, once: [step 1](#1-get-the-files) |
+| Get the Amiga program | **You**, once: [step 1](#1-get-the-files) |
+| Put whdsync on the Pi | The program, from GitHub, when it isn't there |
+| Keep both up to date | The program looks once a day, and offers it |
 | Mount the Pi's drive on the Workbench | The program: **Mount Pi** |
 | Find the folders on the Pi | The program. It asks before it changes anything |
 | Install the tools the Pi needs (`wget`, `lha`, `7z`, `unar`, `unlzx` and so on) | The program has the Pi do it, by itself, before the first run. See the note below |
 | Settings: which collections, which artwork, where to build | **You choose**, in the window. No files to edit |
 | Download the archives and the artwork, unpack, sort, build | The program has the Pi do it: **Start** |
 | Copy the finished games to your Amiga's drive | The program: **Copy after a build** or **Copy now** |
-| Update every night, by itself | Optional, and not in the window. **You** switch it on, once, in a Shell on the Amiga: `cd PI0:whdsync`, then `pi bash install_cron.sh`. Without it, press **Start** whenever you like |
+| Update every night, by itself | Optional, and not in the window. **You** switch it on, once, in a Shell on the Amiga: `cd PI0:whdsync/scripts`, then `pi bash install_cron.sh`. Without it, press **Start** whenever you like |
 
 **The one exception: a Pi that asks for a password.** On many a Raspberry Pi, software can be installed without one, and then there is nothing to do. If yours wants a password, the program can't type it for you. It says so on its Output page. Then type this, once, in a Shell on the Amiga, and the Pi's password when it asks:
 
 ```
-cd PI0:whdsync
+cd PI0:whdsync/scripts
 pi bash setup.sh --tools
 ```
 
@@ -152,20 +154,26 @@ pi bash setup.sh --tools
 - An A314 that works: the Pi switched on and connected to the internet, and the A314 software installed on both sides, as its [own instructions](https://github.com/niklasekstrom/a314) say. whdsync does not install the A314 software. A quick test, in a Shell on the Amiga: `pi uname` should answer `Linux`.
 - The A314's `pi` command in `C:`, and for the Pi's drive `L:a314fs` and `DEVS:a314.device`.
 - Workbench 1.3 or later, up to 3.2.x, and a 640 × 200 screen. MUI is not needed. On 1.3 the standard `Run` command has to be in `C:` too.
-- Room for the games: a drive or a drawer to copy them to. For a PFS3 drive, `setfnsize` in `C:` as well ([why](#long-names)).
+- Room for the games: a drive or a drawer to copy them to. PFS, SFS and FFS drives will all do. For a PFS drive, `setfnsize` in `C:` as well ([why](#long-names)); SFS needs nothing.
 - Space on the Pi for the downloads and the collections. If the card is small, build one collection instead of all five. (If you know your way around the Pi: **Build on (Pi folder)**, on the **Collections** page of **Advanced**, puts them on a USB drive. The Amiga has to be able to see that folder too, or it can't copy the games.)
 
 ### Setting it up
 
 1. Start `A314RetroplayGUI`. The first time, it opens on its **Set-up** page. (Workbench 1.3 only shows drawers and files that have icons: start it from a Shell, or copy it off the Pi's drive with a file manager.)
-2. Check these four lines. If you followed step 1 there is usually nothing to change:
+2. If whdsync is not on the Pi yet, the program says so and fetches it. Check these lines; there is usually nothing to change:
 
    | Line | Usually | What it is |
    |---|---|---|
    | Pi drive | `PI0:` | The Pi's drive on the Amiga. Any name will do, such as `PI1:` or `PIDRIVE:` |
    | Pi folder | `/home/pi` | The folder on the Pi that `whdsync` is in. If it is another one, **Mount Pi** finds out and offers to change it: say yes |
-   | Scripts folder | `whdsync` | Where `start.sh` is, inside the Pi folder (`whdsync/scripts` if you let `./setup.sh` tidy the scripts away). If it is somewhere else: the full path, starting with `/` |
+   | Scripts folder | `whdsync/scripts` | Where `start.sh` is, inside the Pi folder. If it is somewhere else: the full path, starting with `/`. Scripts from an earlier version, in `whdsync` itself, are found as well |
    | Pi command | `pi` | What runs a Pi program from an Amiga Shell |
+   | whdsync folder, from here | `PI0:whdsync` | The same folder as the Amiga sees it |
+   | Build folder, from here | `PI0:whdsync/build` | Where the finished collections are, as the Amiga sees it |
+   | **Amiga filesystem** | PFS/SFS | **Choose this one:** what the drive for your games uses. PFS/SFS keeps long names, FFS cuts them to 30 characters. Once you have chosen **Copy into**, the window shows what that drive has ([more](#the-filesystem)) |
+   | New versions | Ask me first | What to do when there is a newer whdsync on GitHub |
+
+   Then press **Save settings**.
 
 3. Press **Mount Pi**, even if the Pi's drive is on the Workbench already: it also makes sure that the Amiga and the Pi mean the same folder.
 4. Press **Check set-up**, then **Check server**. If tools are missing on the Pi, the first run installs them by itself; **Install what's missing** on the Tools page does it now.
@@ -178,15 +186,21 @@ pi bash setup.sh --tools
 
 The A314 software shows the folder `/home/pi/a314shared` as the drive unless you changed `"path"` in `/etc/opt/a314/a314fs.conf` on the Pi. If the drive's folder and "Pi folder" don't match while the scripts are on the drive, the window says so and offers to put it right.
 
+Whdsync has to be in that folder or below it, or the Amiga could not see the finished games. So when the program puts whdsync on the Pi, and the Pi folder on the Set-up page is not on the drive, it uses the drive's own folder instead, for example `/home/pi/a314shared/whdsync`, and changes the Set-up page to match.
+
+<a id="on-the-pi"></a>**When whdsync is not on the Pi.** The program notices this when it starts, or when you press a button that needs it. It first looks in the places where an earlier version may have put it, and through the drawers of the Pi's drive; if it finds one, it asks whether to use that. Otherwise it has the Pi download the latest version from this repository, and puts it into the scripts folder of the Set-up page. The scripts go into `whdsync/scripts`, everything else into `whdsync`. Then it goes on with what you pressed. The Pi needs an internet connection for this, and `curl` or `wget`.
+
+<a id="new-versions"></a>**New versions.** Once a day, when it starts, the program asks GitHub whether there is a newer version. If there is, it offers to install it, and on your yes does everything: the Pi downloads it, looks it over and replaces the scripts, and the program on the Amiga is replaced too and started again. Your settings, downloads, artwork and collections are not touched. **New versions** on the Set-up page has two other choices: *Install them by themselves* does the same without asking, and *Don't look*. **Look for a new version** on the Tools page looks now. [Staying up to date](#staying-up-to-date) says what is checked, and how to go back.
+
 **Everyday use.** On the **Build** page choose **All of them**, **RTG**, **AGA** or **ECS** and press **Start**. Rest the pointer on anything for a moment and a note says what it does and which option or setting it stands for; the **Help** page has the rest. Everything works from the keyboard as well.
 
 | Page | What is on it |
 |---|---|
 | Build | What to build, and whether and where to copy the games afterwards. The command it will give the Pi is shown underneath |
-| Copy | The same choices about copying, with every folder that can be left out |
+| Copy | The same choices about copying, with every folder that can be left out, and which filesystem the drive in **Copy into** has |
 | Server | The answer of **Check server** — can the download server be reached, does it let you in, and if not, why not and what to do — and the settings for it: addresses, folder, attempts, how long to wait, pause between files |
-| Tools | Mount Pi, check set-up, check server, install what's missing, status, artwork status, fetch newer artwork, what failed, try those again, where the space went, is there a new release, test notification, clear a stale lock, check name length, save the output to a file |
-| Set-up | How this Amiga reaches the Pi: its drive, your folder on it, and **Mount Pi**; and where whdsync shows itself |
+| Tools | Mount Pi, check set-up, check server, install what's missing, status, artwork status, fetch newer artwork, what failed, try those again, where the space went, look for a new version, test notification, clear a stale lock, check name length, save the output to a file |
+| Set-up | How this Amiga reaches the Pi: its drive, your folder on it, and **Mount Pi**; the filesystem of your games drive; what to do about new versions; and where whdsync shows itself |
 | Output | What the Pi says, as it happens. **Clear at each start** empties the page when you press Start or Copy now |
 | Help | A short guide |
 
@@ -247,11 +261,22 @@ A file is only copied when the Amiga has no copy or an older one, it is written 
 
 **Icons for the drawers.** The archives have an icon for each game, but not for `WHDLoad` and the drawers whdsync sorts the games into (`Games`, `Demos`, `A` to `Z` and so on), so the Workbench would not show those. The copy gives each of them the icon your Workbench gives a new drawer (on 1.3, a simple built-in one). An icon that is there already, one of your own for instance, is left alone. **Copy now** adds them to a collection you copied before, too.
 
-**Names that are too long for the drive.** An ordinary FFS drive keeps 30 characters of a name, a PFS3 drive 31 until [`setfnsize`](#long-names) allows more. The copy finds out how many it is, and shortens a longer name *before* its last dot, so that the ending stays: `AVeryLongGameNameWithoutAnySpaces.info` becomes `AVeryLongGameNameWithou_W6.info`. The two characters at the end keep names that begin alike apart. A game's drawer gets the same short name as its icon, because the Workbench needs the two to match. Shortened names are listed in the same file.
+**Names that are too long for the drive.** An ordinary FFS drive keeps 30 characters of a name, an SFS drive about 100, and a PFS3 drive 31 until [`setfnsize`](#long-names) allows more. The copy finds out how many it is, and shortens a longer name *before* its last dot, so that the ending stays: `AVeryLongGameNameWithoutAnySpaces.info` becomes `AVeryLongGameNameWithou_W6.info`. The two characters at the end keep names that begin alike apart. A game's drawer gets the same short name as its icon, because the Workbench needs the two to match. Shortened names are listed in the same file.
 
 **Folders to copy** says which folders inside `WHDLoad/` come along. Untick **Languages**, **AGA**, **CD32** or **CDTV** on the Build page; the Copy page has **NTSC**, **MT32**, **Games**, **Demos** and **Magazines** as well. AGA games among the languages go the same way as the others. The choice is only about copying: the collection on the Pi stays complete, and what was copied before is not deleted. `HD_Loaders/` and `JST/` are always copied.
 
-<a id="long-names"></a>**Long names on a PFS3 drive.** A PFS3 drive allows names of 31 characters until it is told otherwise, and copying longer ones could corrupt it. So when **Amiga filesystem** is PFS, the window runs `setfnsize` for the drive in **Copy into** before the first copy, and when you choose PFS or another drawer. If the drive isn't set to 107 yet, it offers to run `setfnsize <drive:> 107` for you, and checks afterwards that it worked. Nothing is changed without your yes: it touches none of your files, but PFS3 has no way to make the number smaller again. **Check name length** on the Tools page asks at any time. (107 means names of up to 106 characters: PFS3 counts one more.)
+<a id="the-filesystem"></a>**The filesystem of your games drive.** **Amiga filesystem**, on the Set-up page, says how long names may be when a collection is built:
+
+| Your drive | Choose | What it means |
+|---|---|---|
+| **SFS** | PFS/SFS | Names of up to 106 characters. Nothing else to do |
+| **PFS** (PFS3) | PFS/SFS | The same, but the drive has to be told once to allow long names. The window [does that for you](#long-names) |
+| **FFS** | FFS | Names are cut to 30 characters, so that the games still work |
+| **FFS with long names** (`DOS\6`, `DOS\7`) | PFS/SFS | Nothing else to do |
+
+The window finds out what the drive in **Copy into** has, from the way it is mounted, and shows it: under **Copy into** on the Copy page, and in brackets behind **Amiga filesystem**. If the two don't go together, it says so when you choose the drawer and again before a copy, and offers to change the setting. The names are made during a build, so press **Start** after changing it. A drive whose filesystem it doesn't know is treated like PFS: `setfnsize` is asked.
+
+<a id="long-names"></a>**Long names on a PFS drive.** This is only about PFS. SFS takes long names as it is, and is never touched. A PFS3 drive allows names of 31 characters until it is told otherwise, and copying longer ones could corrupt it. So the window runs `setfnsize` for the drive in **Copy into** before the first copy, and when you choose PFS/SFS or another drawer. If the drive isn't set to 107 yet, it offers to run `setfnsize <drive:> 107` for you, and checks afterwards that it worked. Nothing is changed without your yes: it touches none of your files, but PFS3 has no way to make the number smaller again. **Check name length** on the Tools page asks at any time. (107 means names of up to 106 characters: PFS3 counts one more.)
 
 If `setfnsize` is not on your Amiga, the window warns you before the copy. It is on [Aminet](https://www.aminet.net), in [disk/misc/PFS3_53.lha](https://aminet.net/disk/misc/PFS3_53.lha). Copy **only** `setfnsize` from it to `C:`; the other tools in there may be out of date and cause problems of their own. It needs Kickstart 2.04 or newer.
 
@@ -387,7 +412,7 @@ whdsync/
 
 `logs/` only ever holds the most recent of each thing: the last run's report (`<date>.txt`, with its lists of games that have no artwork), `last_run.log` for the last run you started by hand, `all_cron.log` for the last nightly run, `update.log` for the last download pass, `retroerror.log` and `amiga_names.log` when the last run had something to put in them. There is no separate `reports/` folder any more — if you have one from an earlier version, the next run moves its newest report into `logs/` and removes it.
 
-`build/` can live on another drive — set `OUTPUT_ROOT` during setup or in `retroplay.conf`. The scripts can also be tidied into a `scripts/` subfolder if you prefer; everything else then sits alongside it.
+`build/` can live on another drive — set `OUTPUT_ROOT` during setup or in `retroplay.conf`. The scripts can also be in a `scripts/` subfolder, with everything else alongside it: with an A314 they are put there, and `./setup.sh` offers it.
 
 ---
 
@@ -569,25 +594,33 @@ or run the script yourself without `--apply`: `python3 amiga_names.py build/retr
 
 ## Staying up to date
 
-Once a day, a run will tell you if a newer release exists:
+Once a day, a run asks GitHub for the newest version, and says so when there is one:
 
 ```
- A newer release is available: 1.0   (you are running 0.9.9)
- Nothing has been downloaded - have a look and decide yourself:
-   https://github.com/craziazkowboi/whdsync/releases
+ A newer release is available: 1.0   (you are running 0.9.10)
+ What is new:   https://github.com/craziazkowboi/whdsync/blob/main/CHANGELOG.md
+ To install it: ./start.sh --update-suite
 ```
 
-Check it yourself any time with `./start.sh --check-update`. It is deliberately limited: it reads **one version number** over HTTPS and nothing else. It never downloads an archive, writes a script or runs anything — a tag that isn't plain digits and dots is ignored, and a non-HTTPS address is refused. Turn it off with `UPDATE_CHECK="no"`.
-
-To update, unpack the new `whdsync.zip` over the old folder — the **whole set**, since the scripts refuse to run as a mix of versions:
+With an A314, [the program on the Amiga](#new-versions) looks for itself, and offers to install it on both sides. Everywhere else:
 
 ```bash
-unzip -o whdsync.zip       # from the folder that holds whdsync/
-cd whdsync && ./doctor.sh
+./start.sh --check-update        # look now (in a terminal it offers to install it, too)
+./start.sh --update-suite        # download and install it
+./start.sh --previous-version    # go back to the one before
 ```
 
-Your `retroplay.conf`, collections, downloads and artwork are not in the zip, so they are left as they are. If your scripts live in `whdsync/scripts/`, copy the new `*.sh` and `*.py` files there instead. New settings are optional; `CHANGELOG.md` lists them.
+**What is replaced.** Only whdsync's own files. `retroplay.conf`, downloads, artwork and collections stay as they are. If your scripts are in `whdsync/scripts/`, they are replaced there and the rest in the main folder. New settings are optional; `CHANGELOG.md` lists them.
 
+**What is checked.** It is downloaded over HTTPS, from the repository in `REPO_URL` only. Before anything is replaced, the download has to be whole, complete, of the version that was announced, with every script of the same set and free of syntax errors, and without links or paths that lead out of the folder. If a file can't be replaced half way, the old set is put back. The version you had is kept in `.retroplay/previous_version/`. It is never installed during a run.
+
+**Who decides.** `UPDATE_CHECK` in `retroplay.conf`: `yes` looks, and installs only when you say so; `auto` installs it by itself, after a run that worked or when the program on the Amiga starts; `no` doesn't look. Looking reads one version number and nothing else.
+
+A folder you made with `git clone` is left to git: use `git pull` there.
+
+You can also do it by hand: unpack the new `whdsync.zip` over the old folder, the **whole set**, since the scripts refuse to run as a mix of versions. If your scripts live in `whdsync/scripts/`, copy the new `*.sh` and `*.py` files there.
+
+---
 
 ## The nightly run
 
@@ -621,11 +654,11 @@ Settings live in `retroplay.conf`, looked for in this order: **the folder you ra
 | `OUTPUT_ROOT` | `.` | Where `build/` goes — point this at a USB SSD |
 | `ART_ORDER` | `Screens,Covers,Titles` | Which artwork iGame shows first |
 | `ART_ORDER_RTG` | `Covers,Screens,Titles` | Overrides the order for RTG (`ART_ORDER_<VARIANT>` works for any variant) |
-| `FILESYSTEM` | `pfs` | Use `ffs` for the 30-character filename limit. With `pfs`, every run ends with a reminder to run `setfnsize <drive:> 107` on the Amiga first; the window on the Amiga [checks it for you](#running-it-from-the-amiga-a314) |
+| `FILESYSTEM` | `pfs` | The [filesystem of your games drive](#the-filesystem). `pfs` = PFS or SFS, names of up to 106 characters; every run ends with a reminder that a PFS drive (not SFS) needs `setfnsize <drive:> 107` once, which the window on the Amiga [does for you](#long-names). `sfs` = the same without the reminder. `ffs` = names of 30 characters |
 | `ARTWORK_SYNC` | `auto` | Artwork is kept up to date as part of a run. `ask` = only when you run `--artwork-sync`; `no` = never |
 | `AMIGA_NAMES` | `yes` | Make file and drawer names Amiga-safe at the end of a run (see [Amiga-safe names](#amiga-safe-names)). `no` turns it off |
 | `AUTO_INSTALL` | `auto` | Install missing tools before a run: `auto` (on a Pi yes, on a Mac no), `yes` or `no`. Never waits for a password when nobody is there |
-| `UPDATE_CHECK` | `yes` | Say when a newer release exists (reads a version number only) |
+| `UPDATE_CHECK` | `yes` | A [newer version](#staying-up-to-date) on GitHub: `yes` = say so, `auto` = install it by itself, `no` = don't look |
 | `PROGRESS_STYLE` | `auto` | `auto` = blocks on macOS, ASCII on Linux/A314; or `smooth`/`ascii` |
 | `ARTWORK_OTHER_DIR` | *(empty)* | A folder with [artwork of your own](#artwork-of-your-own): a full path, or a name inside the whdsync folder |
 | `ARTWORK_OTHER_USE` | `fallback` | `primary` = before the packs, `fallback` = after everything else, `no` = not used |
@@ -665,7 +698,9 @@ It checks the whole setup and, for anything wrong, tells you the command that fi
 | "Syntax error", "Bad substitution" or "Illegal option -o pipefail" on Linux | On 0.6 and earlier: the script was started with `sh`. Since 0.7 that works too. Otherwise a file was damaged in copying: `./doctor.sh` names it. Copy the `.zip` itself across and unpack it there |
 | The A314 window says "Unable to handle redirected input", or a run ends at once and says it is done | That is the window from 0.6 or 0.7, which the A314 `pi` command refuses to work with. Use the one from 0.8, and copy `a314_run.py` to the Pi with it |
 | "Permission denied" when you start a script on the Pi | The scripts lost their executable mark on the way. In the folder you unpacked them to (for example `whdsync/scripts`), type `sudo chmod +x *` |
-| The A314 window says "The Pi has no a314_run.py" | "Pi folder" and "Scripts folder" on its Set-up page don't add up to the right folder, or the scripts on the Pi are older than 0.8. `./doctor.sh` prints the right folder |
+| The A314 window says "The Pi has no a314_run.py" | There is no whdsync in the folder that "Pi folder" and "Scripts folder" on its Set-up page make together. It looks for it elsewhere, and otherwise [puts it there](#on-the-pi) |
+| The A314 window says "whdsync could not be put on the Pi" | The lines above it on the Output page say why. Mostly the Pi has no internet connection, or may not write in that folder: check "Pi folder" on the Set-up page |
+| "This download can't be used" after `--update-suite` | Nothing was changed. GitHub can take a few minutes to hand out a version that has just been published: try again later |
 | **Stop** does nothing in the A314 window, and it won't close | That was the window from 0.8. Use the one from 0.9, with its `a314_run.py` on the Pi |
 | The A314 window says "this window has let go of it" | The `pi` command on the Amiga did not end by itself. The Pi has been told to stop, and you can go on. If it keeps happening, the line below it (`open …, packets …`) helps to find out why |
 | The Amiga froze after the Pi was restarted | See *Restarting the Pi* under [Running it from the Amiga](#running-it-from-the-amiga-a314). Switch the Amiga off and on |
@@ -755,7 +790,7 @@ Every one of these has an automated test that fails if the protection is removed
 - **Artwork you changed is never overwritten**, and the previous version is kept so an update can be rolled back.
 - **Two runs can't overlap**, and a refused run says which one holds the lock.
 - **Your queue of pending downloads is backed up** every run, and restored if it's ever lost.
-- **Filenames are made Amiga-safe** (PFS or FFS limits, and no accented letters or `# ? \`) before anything reaches your Amiga.
+- **Filenames are made Amiga-safe** (PFS/SFS or FFS limits, and no accented letters or `# ? \`) before anything reaches your Amiga.
 
 ---
 
@@ -794,7 +829,7 @@ Every script takes `-h` / `--help`. Options are case-insensitive where a variant
 | `--dry-run` / `--plan` | Show what would happen, including which names the clean-up would change; change nothing |
 | `--dest DIR` | Build into this folder (single variant only) |
 | `--art LIST` / `--demo-art LIST` | Artwork order, e.g. `Covers,Screens,Titles` |
-| `--ffs` / `--pfs` | Filename limits to enforce |
+| `--ffs` / `--pfs` / `--sfs` | Filename limits to enforce: 30 characters, or 106 for PFS and SFS |
 | `--detox` / `--no-detox` | Clean filenames with detox, or don't |
 | `--status` | Last run, what's queued, drive, schedule |
 | `--test-notify` | Send a test notification |
@@ -821,6 +856,9 @@ Accepts the variant and formatting options above, plus:
 | `--schedule [options]` | Set up, show or remove the nightly run |
 | `--doctor` | Check the setup, including whether the download server can be reached (`--doctor --offline` leaves the server alone) |
 | `--check-server` | Can the download server be reached, and if not, why not. Downloads nothing |
+| `--check-update` | Is there a newer version of whdsync on GitHub? |
+| `--update-suite` | Download it and install it. Settings and collections are not touched |
+| `--previous-version` | Go back to the version before the last `--update-suite` |
 | `--artwork-status` `--artwork-plan` `--artwork-sync` `--artwork-verify` `--artwork-rollback NAME` | Artwork (see below) |
 | `--no-amiga-names` / `--amiga-names` | Skip (or force) the Amiga-safe names clean-up for this run |
 | `--only-missing` | Merge only games with no artwork |
@@ -863,7 +901,7 @@ Run these directly only if you want one job done. Each works out which collectio
 | Script | Options |
 |---|---|
 | `merge.sh` | variant options, `-d DIR`, `--art LIST`, `--demo-art LIST`, `--only-missing`, `--refresh-artwork`, `--report-missing FILE`, `--why NAME`, `--a314`, `--custom`, `--debug` |
-| `sort.sh` | `-d DIR`, `--ffs`, `--pfs`, `--skipchk`, `--skip-variant-sort`, `--detox`/`--no-detox`, `--custom` |
+| `sort.sh` | `-d DIR`, `--ffs`, `--pfs`, `--sfs`, `--skipchk`, `--skip-variant-sort`, `--detox`/`--no-detox`, `--custom` |
 | `extract.sh` | `-d DIR`, `-u` (unattended), `--exclude-tags LIST`, `--only-tags LIST`, `--jobs N`, `--debug` |
 | `update.sh` | `--dry-run` (what would be downloaded, and how much), `--check` (the same as `start.sh --check-server`) — the folders it mirrors are `MIRROR_DIRS` in `retroplay.conf`; `--help` lists them |
 | `quick.sh` | **deprecated** — it now runs `./start.sh --preview-new` and passes your options through. It will be removed in a later release |
@@ -889,8 +927,8 @@ takes the same lock a build does, so they cannot clash with a nightly run.
 ## For developers
 
 ```bash
-tests/run_tests.sh                    # 1017 tests, no network needed
-tests/option_matrix.sh                # 256 runs: every option of every script
+tests/run_tests.sh                    # 1044 tests, no network needed
+tests/option_matrix.sh                # 260 runs: every option of every script
 MATRIX_SECTIONS="1 2" tests/option_matrix.sh    # just some sections
 ```
 

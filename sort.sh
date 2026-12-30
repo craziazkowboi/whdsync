@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# retroplay-suite: 2026.12.26.4   (every script in the set must carry the same stamp)
+# retroplay-suite: 2026.12.31.1   (every script in the set must carry the same stamp)
 # Started as "sh all.sh"? On a Mac that is bash; on Linux it is a smaller shell
 # that stops with "Syntax error". Either way, carry on in bash. (Plain sh only up to here.)
 case "${BASH_VERSION:-}:${SHELLOPTS:-}" in :*|*posix*) [ -n "${RP_IN_BASH:-}" ] || { RP_IN_BASH=1; export RP_IN_BASH; exec bash "$0" ${1+"$@"}; } ;; esac; unset RP_IN_BASH
@@ -9,7 +9,7 @@ RP_INVOKED_FROM="${RP_INVOKED_FROM:-$PWD}"; export RP_INVOKED_FROM
 RP_ORIG_ARGS="$*"      # remembered for the lock record and the logs
 #
 # Purpose: Sorts games by variant and language, and makes filenames Amiga-safe.
-#   Options: -d/--dest DIR --ffs --pfs --skipchk --skip-variant-sort
+#   Options: -d/--dest DIR --ffs --pfs|--sfs --skipchk --skip-variant-sort
 #            --detox/--no-detox --custom --help
 # Run 'sort.sh --help' for the authoritative, current list.
 #
@@ -27,7 +27,7 @@ RP_ORIG_ARGS="$*"      # remembered for the lock record and the logs
 #        each game's directory name - e.g. "SomeGame_AGA" moves under
 #        WHDLoad/AGA/..., "SomeGame_De" moves under WHDLoad/Languages/German/.
 #     3. Runs an Amiga filesystem compliance check over every file (illegal
-#        characters, length limits for FFS/PFS), auto-fixing what it safely
+#        characters, length limits for FFS/PFS/SFS), auto-fixing what it safely
 #        can and logging what it can't.
 #     4. Deletes directories left empty by all the moving above.
 #   quick.sh and start.sh --auto both call this script as their final step.
@@ -142,7 +142,7 @@ trap cleanup_sort EXIT
 BAR_WIDTH=50
 processed=0
 total_count=0
-FS_TYPE="PFS"
+FS_TYPE="PFS/SFS"
 FFS_LIMIT=30
 PFS_LIMIT=106           # "setfnsize 107" allows 106: it counts one more
 MAX_FILENAME_LEN=$PFS_LIMIT
@@ -161,7 +161,7 @@ print_sort_help() {
     echo "Options:"
     echo "  -d, --dest [path]  Set custom destination directory (default: ./retro)"
     echo "  --ffs              Use FFS filesystem limits ($FFS_LIMIT character filenames)"
-    echo "  --pfs              Use PFS filesystem limits ($PFS_LIMIT character filenames) [default]"
+    echo "  --pfs, --sfs       Use PFS/SFS filesystem limits ($PFS_LIMIT character filenames) [default]"
     echo "  --skipchk          Skip the Amiga filesystem compliance check entirely"
     echo "  --no-detox         Do not run detox, even if it's installed"
     echo "  --skip-variant-sort  Skip moving games into CD32/AGA/NTSC/MT32/CDTV and"
@@ -210,8 +210,8 @@ while [ $# -gt 0 ]; do
             MAX_FILENAME_LEN=$FFS_LIMIT
             shift
             ;;
-        --pfs)
-            FS_TYPE="PFS"
+        --pfs|--sfs)
+            FS_TYPE="PFS/SFS"
             MAX_FILENAME_LEN=$PFS_LIMIT
             shift
             ;;
@@ -305,7 +305,7 @@ progress_bar() {   # progress_bar <current> <total> [width] - shared display (li
 }
 
 # ============================================================================
-# FILENAME LENGTH HELPERS (FFS/PFS) – NO TRANSLITERATION
+# FILENAME LENGTH HELPERS (FFS/PFS/SFS) – NO TRANSLITERATION
 # ============================================================================
 truncate_filename_preserve_ext() {
     local name=$1

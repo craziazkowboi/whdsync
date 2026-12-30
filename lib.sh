@@ -123,10 +123,10 @@ rp_load_config() {
     RP_LOG_DIR="logs"
     RP_LOG_RETENTION_DAYS="1"     # delete logs older than this; 0 = keep forever
     RP_STATE_BACKUP="no"          # keep rolling copies of .retroplay? (yes/no)
-    RP_UPDATE_CHECK="yes"         # say when a newer release exists (never downloads)
+    RP_UPDATE_CHECK="yes"         # a newer version on GitHub: yes = say so, auto = install it, no = don't look
     RP_AUTO_INSTALL="auto"        # install missing tools before a run: auto (Linux: yes, Mac: no) | yes | no
     RP_REPO_URL="https://github.com/craziazkowboi/whdsync"
-    RP_UPDATE_CHECK_URL="https://api.github.com/repos/craziazkowboi/whdsync/releases/latest"
+    RP_UPDATE_CHECK_URL=""        # empty: the VERSION file of RP_REPO_URL
     RP_UPDATE_CHECK_INTERVAL_HOURS="24"
     RP_STATE_BACKUP_MAX_MB="50"   # if yes: skip when it would exceed this
     RP_NICE="auto"                # be gentle in unattended runs: auto | no
@@ -267,6 +267,14 @@ rp_finish_config() {
 "
         RP_DOWNLOAD_TIMEOUT=60
     fi
+    case "$(printf '%s' "$RP_UPDATE_CHECK" | tr '[:upper:]' '[:lower:]')" in
+        yes|ask) RP_UPDATE_CHECK=yes ;;
+        auto) RP_UPDATE_CHECK=auto ;;
+        no|off) RP_UPDATE_CHECK=no ;;
+        *) RP_CONFIG_WARNINGS="${RP_CONFIG_WARNINGS}UPDATE_CHECK must be yes, auto or no - using yes
+"
+           RP_UPDATE_CHECK=yes ;;
+    esac
     case "$RP_AUTO_INSTALL" in
         auto|yes|no) ;;
         *) RP_CONFIG_WARNINGS="${RP_CONFIG_WARNINGS}AUTO_INSTALL must be auto, yes or no - using auto
@@ -338,8 +346,9 @@ rp_finish_config() {
     esac
     RP_FILESYSTEM="$(printf '%s' "$RP_FILESYSTEM" | tr '[:upper:]' '[:lower:]')"
     case "$RP_FILESYSTEM" in
-        ffs|pfs) ;;
-        *) RP_CONFIG_WARNINGS="${RP_CONFIG_WARNINGS}FILESYSTEM must be pfs or ffs - using pfs
+        ffs|pfs|sfs) ;;
+        pfs/sfs) RP_FILESYSTEM="pfs" ;;
+        *) RP_CONFIG_WARNINGS="${RP_CONFIG_WARNINGS}FILESYSTEM must be pfs, sfs or ffs - using pfs
 "; RP_FILESYSTEM="pfs" ;;
     esac
     RP_USE_DETOX="$(rp_yesno "$RP_USE_DETOX")"
@@ -551,7 +560,7 @@ rp_config_fingerprint() {
     done
     printf '%s|%s|%s|%s|%s|%s' \
         "${RP_VARIANTS:-}" "${RP_ART_ORDER:-}" "${RP_ART_ORDER_RTG:-}" \
-        "${RP_DEMO_ART_ORDER:-}" "${RP_FILESYSTEM:-}" "$excl" \
+        "${RP_DEMO_ART_ORDER:-}" "$(printf '%s' "${RP_FILESYSTEM:-}" | sed 's/^sfs$/pfs/')" "$excl" \
         | cksum | awk '{print $1}'
 }
 
@@ -1113,8 +1122,8 @@ rp_layout_problems() {
 # can do real damage - e.g. an older extract.sh recreating
 # Users/<you>/Downloads/Amiga/... inside retro_* - so the set is checked as
 # a whole. Prints each script whose stamp doesn't match this lib.sh.
-RP_SUITE_VERSION="2026.12.26.4"
-RP_RELEASE="0.9.9"                # the release these scripts belong to
+RP_SUITE_VERSION="2026.12.31.1"
+RP_RELEASE="0.9.10"                # the release these scripts belong to
 RP_SUITE_FILES="all.sh start.sh extract.sh merge.sh sort.sh update.sh quick.sh aga.sh ecs.sh rtg.sh doctor.sh install_cron.sh uninstall_deps.sh setup.sh artwork_sync.sh artwork_fetch.sh"
 
 rp_suite_mismatches() {
@@ -3044,7 +3053,8 @@ rp_remote_size() {
 # rp_file_size <file>
 rp_file_size() { [ -f "$1" ] && wc -c < "$1" 2>/dev/null | tr -d ' '; }
 
-# Printed at the end of a run when the collection is built for PFS. Amiga
+# Printed at the end of a run when the collection is built for PFS (not SFS,
+# which takes long names as it is). Amiga
 # PFS partitions default to 31-character filenames; WHDLoad names are longer,
 # and copying them onto a partition that hasn't been told to allow 107
 # characters can CORRUPT it.
@@ -3053,7 +3063,7 @@ rp_pfs_reminder() {
     # A partition can be corrupted by getting this wrong, so --quiet shortens
     # the warning rather than removing it.
     if rp_quiet; then
-        printf '%sPFS: run "setfnsize <drive:> 107" on the Amiga before copying this collection.%s\n' \
+        printf '%sPFS: run "setfnsize <drive:> 107" on the Amiga before copying this collection. (SFS: not needed)%s\n' \
             "$RP_C_WARN" "$RP_C_OFF" >&2
         return 0
     fi
@@ -3061,8 +3071,9 @@ rp_pfs_reminder() {
     echo "============================================================"
     echo " IMPORTANT - before copying this collection to your Amiga"
     echo "============================================================"
-    echo " These files are named for PFS, which allows long filenames."
-    echo " Your Amiga PFS partition must be told to allow them first:"
+    echo " These files are named for PFS and SFS, which allow long names."
+    echo " SFS: nothing to do. An SFS partition takes them as it is."
+    echo " PFS: the partition must be told to allow them first:"
     echo
     echo "     setfnsize <drive:> 107"
     echo
@@ -3074,7 +3085,8 @@ rp_pfs_reminder() {
     echo
     echo " Copying long filenames onto a PFS partition that still has the"
     echo " 31-character default CAN CORRUPT THAT PARTITION."
-    echo " (Set FILESYSTEM=\"ffs\" in retroplay.conf if you use FFS instead.)"
+    echo " (In retroplay.conf, FILESYSTEM=\"sfs\" leaves this message out, and"
+    echo "  FILESYSTEM=\"ffs\" keeps names to the 30 characters of FFS.)"
     echo "============================================================"
     printf '%s\n' "$RP_C_OFF"
     return 0
@@ -3365,53 +3377,225 @@ rp_progress_line() {
 
 
 # =============================================================================
-# 17. "Is there a newer release?" - a check that only ever reads a number
+# 17. A newer version on GitHub: looking, and installing it
 # =============================================================================
-# Deliberately limited, because auto-updating a shell tool is how machines get
-# compromised:
-#   * it asks GitHub's API over HTTPS only (TLS 1.2+), with a short timeout
-#   * it reads ONE field, the release tag, and accepts it only if it looks
-#     like a version number (digits and dots) - anything else is ignored
-#   * it NEVER downloads an archive, writes a file, or runs anything
-#   * it prints the address and the commands, and you decide
-# The result is cached so a nightly run doesn't call out every time.
+# Looking reads one thing over HTTPS (TLS 1.2+): the version number in the
+# repository's VERSION file. It is accepted only if it is digits and dots.
+# The answer is kept for a day, so a nightly run doesn't ask every time.
+#
+# Installing only ever happens when it was asked for: ./start.sh --update-suite,
+# a yes in the window on the Amiga, or UPDATE_CHECK="auto". What is downloaded
+# is looked over before anything is replaced, every replaced file is kept in
+# .retroplay/previous_version, and each file changes in one step (a rename),
+# so a script that is running goes on with the copy it was started from.
+
+# "craziazkowboi/whdsync" from RP_REPO_URL; nothing if it is not on GitHub
+rp_repo_slug() {
+    local s="${RP_REPO_URL%/}"
+    case "$s" in https://github.com/*/*) s="${s#https://github.com/}" ;; *) return 1 ;; esac
+    s="${s%.git}"
+    case "$s" in *[!A-Za-z0-9._/-]*|*/*/*|*..*) return 1 ;; esac
+    printf '%s\n' "$s"
+}
+
+# rp_https_get <url> <seconds> [file]: to the file, or to stdout
+rp_https_get() {
+    case "$1" in https://*) ;; *) return 1 ;; esac
+    if command -v curl >/dev/null 2>&1; then
+        curl --proto '=https' --tlsv1.2 -fsSL -m "$2" -o "${3:--}" "$1" 2>/dev/null
+    elif command -v wget >/dev/null 2>&1; then
+        wget --https-only -q -T "$2" -O "${3:--}" "$1" 2>/dev/null
+    else
+        return 1
+    fi
+}
+
+# RP_NEWEST: the version on GitHub, or empty when that could not be found out
+RP_NEWEST=""
+rp_newest_release() {
+    local url="$RP_UPDATE_CHECK_URL" body v slug
+    RP_NEWEST=""
+    if [ -z "$url" ]; then
+        slug="$(rp_repo_slug)" || return 1
+        url="https://raw.githubusercontent.com/$slug/main/VERSION"
+    fi
+    body="$(rp_https_get "$url" 10)" || return 1
+    # a file with just the number, or what GitHub says of a release
+    case "$body" in
+        *'"tag_name"'*) v="$(printf '%s' "$body" | sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]\{1,12\}\)".*/\1/p' | head -1)" ;;
+        *) v="$(printf '%s\n' "$body" | head -1 | tr -d '\r')" ;;
+    esac
+    v="${v#v}"
+    case "$v" in ""|.*|*[!0-9.]*|?????????????*) rp_debug "update check: ignoring an unexpected answer"; return 1 ;; esac
+    RP_NEWEST="$v"
+}
+
 rp_check_for_update() {   # rp_check_for_update [force]
-    local stamp="$RP_STATE_DIR/update_last_check" body tag latest
-    [ "${RP_UPDATE_CHECK:-yes}" = "yes" ] || return 0
-    case "$RP_UPDATE_CHECK_URL" in https://*) ;; *) return 0 ;; esac      # HTTPS only
-    if [ "${1:-}" != "force" ] && [ -f "$stamp" ] \
+    local stamp="$RP_STATE_DIR/update_last_check"
+    [ "${RP_UPDATE_CHECK:-yes}" != "no" ] || [ "${1:-}" = "asked" ] || return 0
+    if [ -z "${1:-}" ] && [ -f "$stamp" ] \
        && [ -z "$(find "$stamp" -mmin "+$(( ${RP_UPDATE_CHECK_INTERVAL_HOURS:-24} * 60 ))" 2>/dev/null)" ]; then
         return 0
     fi
-    if command -v curl >/dev/null 2>&1; then
-        body="$(curl --proto '=https' --tlsv1.2 -fsSL -m 10 -H 'Accept: application/vnd.github+json' "$RP_UPDATE_CHECK_URL" 2>/dev/null)"
-    elif command -v wget >/dev/null 2>&1; then
-        body="$(wget --https-only -q -T 10 -O - "$RP_UPDATE_CHECK_URL" 2>/dev/null)"
-    else
-        return 0
-    fi
-    rp_state_init; : > "$stamp"
-    [ -n "$body" ] || return 0
-    # one field, then a strict check: digits and dots only, at most 12 chars
-    tag="$(printf '%s' "$body" | sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]\{1,12\}\)".*/\1/p' | head -1)"
-    latest="${tag#v}"
-    case "$latest" in
-        ""|*[!0-9.]*) rp_debug "update check: ignoring an unexpected tag"; return 0 ;;
-    esac
-    [ "$(rp_version_cmp "$latest" "$RP_RELEASE")" = "1" ] || return 0
+    # (only the folder: the rest of the state being there means more, see
+    # rp_restore_state_if_lost)
+    mkdir -p "$RP_STATE_DIR" 2>/dev/null; : > "$stamp"
+    rp_newest_release || return 0
+    [ "$(rp_version_cmp "$RP_NEWEST" "$RP_RELEASE")" = "1" ] || return 0
     printf '\n%s' "$RP_C_WARN"
     echo "-------------------------------------------------------------"
-    echo " A newer release is available: $latest   (you are running $RP_RELEASE)"
+    echo " A newer release is available: $RP_NEWEST   (you are running $RP_RELEASE)"
     echo "-------------------------------------------------------------"
-    echo " Nothing has been downloaded - have a look and decide yourself:"
-    echo "   $RP_REPO_URL/releases"
-    echo
-    echo " To update, from the folder that holds whdsync/ (your settings are kept):"
-    echo "   curl -fL -o whdsync.zip $RP_REPO_URL/releases/latest/download/whdsync.zip"
-    echo "   unzip -o whdsync.zip && cd whdsync && ./setup.sh"
-    echo " (Check the release notes first. Turn this check off with"
-    echo "  UPDATE_CHECK=\"no\" in retroplay.conf.)"
+    echo " What is new:   $RP_REPO_URL/blob/main/CHANGELOG.md"
+    if [ "$RP_UPDATE_CHECK" = "auto" ] && [ "${1:-}" != "asked" ]; then
+        echo " It is installed at the end of this run (UPDATE_CHECK=\"auto\")."
+    else
+        echo " To install it: ./start.sh --update-suite"
+        echo " Your settings, downloads, artwork and collections stay as they are."
+        echo " (UPDATE_CHECK in retroplay.conf: \"auto\" does it by itself after a"
+        echo "  run, \"no\" stops looking.)"
+    fi
     printf '%s\n' "$RP_C_OFF"
+    return 0
+}
+
+# Where a file of the suite goes: the scripts may be in scripts/, the rest is
+# in the main folder. Prints nothing for what is not to be installed.
+rp_suite_place() {
+    case "$1" in
+        whdsync.zip|.git*|retroplay.conf|retroplay.conf.bak) ;;
+        */*.sh|*/*.py) case "$1" in tests/*) printf '%s/%s\n' "$SCRIPT_DIR" "$1" ;; *) printf '%s/%s\n' "$RP_BASE_DIR" "$1" ;; esac ;;
+        tests/*|*.sh|*.py) printf '%s/%s\n' "$SCRIPT_DIR" "$1" ;;
+        *) printf '%s/%s\n' "$RP_BASE_DIR" "$1" ;;
+    esac
+}
+
+# rp_suite_put <from folder> <to its place, or with "back" as it is stored>
+# Replaces the files one by one, each in one step. 1: one could not be.
+rp_suite_put() {
+    local from="$1" rel dest owner=""
+    [ "$(id -u)" -eq 0 ] && owner="$RP_BASE_DIR"        # as the A314 does it: not to end up as root's
+    while IFS= read -r rel; do
+        rel="${rel#./}"
+        dest="$(rp_suite_place "$rel")"
+        [ -n "$dest" ] || continue
+        mkdir -p "$(dirname "$dest")" 2>/dev/null
+        if ! cp "$from/$rel" "$dest.rpnew" 2>/dev/null; then
+            rm -f "$dest.rpnew"; echo "Could not write $dest" >&2; return 1
+        fi
+        case "$rel" in *.sh|*.py) chmod +x "$dest.rpnew" 2>/dev/null ;; esac
+        [ -z "$owner" ] || chown "$(ls -nd "$owner" | awk '{print $3 ":" $4}')" "$dest.rpnew" 2>/dev/null
+        mv -f "$dest.rpnew" "$dest" || { rm -f "$dest.rpnew"; echo "Could not replace $dest" >&2; return 1; }
+    done < <(cd "$from" && find . -type f | LC_ALL=C sort)
+    return 0
+}
+
+# Is this folder a complete whdsync of version $2? Says what is wrong.
+rp_suite_sound() {
+    local d="$1" f stamp v
+    stamp="$(sed -n 's/^RP_SUITE_VERSION="\([0-9.]*\)".*/\1/p' "$d/lib.sh" 2>/dev/null | head -1)"
+    [ -n "$stamp" ] || { echo "lib.sh is not in it"; return 1; }
+    v="$(sed -n 's/^RP_RELEASE="\([0-9.]*\)".*/\1/p' "$d/lib.sh" | head -1)"
+    [ "$v" = "$2" ] || { echo "it is version ${v:-unknown}, not $2"; return 1; }
+    for f in $RP_SUITE_FILES; do
+        [ -f "$d/$f" ] || { echo "$f is not in it"; return 1; }
+        grep -q "^# retroplay-suite: $stamp " "$d/$f" || { echo "$f is of another version"; return 1; }
+    done
+    for f in a314_run.py amiga_names.py to_ilbm.py; do
+        [ -s "$d/$f" ] || { echo "$f is not in it"; return 1; }
+    done
+    for f in "$d"/*.sh; do
+        "$BASH" -n "$f" 2>/dev/null || { echo "${f##*/} is damaged"; return 1; }
+    done
+    return 0
+}
+
+# ./start.sh --update-suite [--again]: 0 installed, 2 there is nothing newer,
+# 3 GitHub can't be reached, 4 it can't be done here
+rp_update_suite() {
+    local slug work src why rel dest prev="$RP_STATE_DIR/previous_version"
+    slug="$(rp_repo_slug)" || { echo "REPO_URL is not a GitHub address: $RP_REPO_URL"; return "$RP_EXIT_CONFIG"; }
+    if [ -e "$RP_BASE_DIR/.git" ] || [ -e "$SCRIPT_DIR/.git" ]; then
+        echo "This folder is a git clone. Update it with:  git pull"
+        return "$RP_EXIT_CONFIG"
+    fi
+    echo "Asking GitHub for the newest version..."
+    rp_newest_release || { echo "GitHub could not be reached, or did not say. Nothing was changed."; return "$RP_EXIT_REMOTE"; }
+    if [ "${1:-}" != "--again" ] && [ "$(rp_version_cmp "$RP_NEWEST" "$RP_RELEASE")" != "1" ]; then
+        echo "whdsync $RP_RELEASE is the newest version."
+        return "$RP_EXIT_NOWORK"
+    fi
+    work="$RP_STATE_DIR/update_work"
+    rm -rf "$work"; mkdir -p "$work/new" 2>/dev/null || { echo "Can't write in $RP_STATE_DIR"; return "$RP_EXIT_CONFIG"; }
+    echo "Downloading whdsync $RP_NEWEST from github.com/$slug..."
+    if ! rp_https_get "https://codeload.github.com/$slug/tar.gz/refs/heads/main" 600 "$work/new.tar.gz"; then
+        rm -rf "$work"; echo "The download failed. Nothing was changed."; return "$RP_EXIT_REMOTE"
+    fi
+    echo "Looking it over..."
+    why=""
+    if ! tar -tzf "$work/new.tar.gz" > "$work/list" 2>/dev/null; then why="the archive is damaged"
+    elif grep -Eq '^/|(^|/)\.\.(/|$)' "$work/list"; then why="it holds a path that leads out of the folder"
+    elif [ -n "$(tar -tvzf "$work/new.tar.gz" 2>/dev/null | grep '^[lh]')" ]; then why="it holds links"
+    elif ! tar -xzf "$work/new.tar.gz" -C "$work/new" 2>/dev/null; then why="it could not be unpacked"
+    else
+        src="$(find "$work/new" -mindepth 1 -maxdepth 1 -type d | head -1)"
+        why="$(rp_suite_sound "${src:-/nowhere}" "$RP_NEWEST")"
+    fi
+    if [ -n "$why" ]; then
+        rm -rf "$work"; echo "This download can't be used: $why. Nothing was changed."; return "$RP_EXIT_INTEGRITY"
+    fi
+    # What is there now, to be able to go back
+    rm -rf "$prev.new"; mkdir -p "$prev.new"
+    while IFS= read -r rel; do
+        rel="${rel#./}"; dest="$(rp_suite_place "$rel")"
+        [ -n "$dest" ] && [ -f "$dest" ] || continue
+        mkdir -p "$prev.new/$(dirname "$rel")"
+        cp "$dest" "$prev.new/$rel" || { rm -rf "$prev.new" "$work"; echo "Not enough room to keep the present version. Nothing was changed."; return "$RP_EXIT_CONFIG"; }
+    done < <(cd "$src" && find . -type f)
+    rm -rf "$prev"; mv "$prev.new" "$prev"
+    echo "Installing..."
+    if ! rp_suite_put "$src"; then
+        rp_suite_put "$prev" >/dev/null 2>&1
+        rm -rf "$work"
+        echo "The new version could not be put in place, so the present one was put back."
+        echo "Do the files in $SCRIPT_DIR belong to another user? Then:  sudo ./start.sh --update-suite"
+        return "$RP_EXIT_CONFIG"
+    fi
+    rm -rf "$work"
+    [ "$(id -u)" -ne 0 ] || chown -R "$(ls -nd "$RP_BASE_DIR" | awk '{print $3 ":" $4}')" "$prev" 2>/dev/null
+    echo "whdsync $RP_NEWEST is installed (it was $RP_RELEASE)."
+    echo "Your settings, downloads, artwork and collections were not touched."
+    echo "To go back:  ./start.sh --previous-version"
+    return 0
+}
+
+# ./start.sh --tidy-install: after the window on the Amiga has put everything
+# into whdsync/scripts, what is not a script goes one folder up, as in the
+# folder setup.sh makes.
+rp_tidy_install() {
+    local f
+    [ "$SCRIPT_DIR" != "$RP_BASE_DIR" ] || return 0
+    for f in "$SCRIPT_DIR"/* "$SCRIPT_DIR"/.git*; do
+        [ -e "$f" ] || continue
+        case "${f##*/}" in
+            *.sh|*.py|tests|retroplay.conf|retroplay.conf.bak) continue ;;
+            whdsync.zip|.gitignore|.github) rm -rf "$f"; continue ;;
+            README.md|CHANGELOG.md|LICENSE|VERSION|A314RetroplayGUI*|a314_retroplay_gui.c|docs|amiga|retroplay.conf.example) ;;
+            *) continue ;;                          # not ours
+        esac
+        rm -rf "${RP_BASE_DIR:?}/${f##*/}" && mv "$f" "$RP_BASE_DIR/" || return "$RP_EXIT_CONFIG"
+    done
+    echo "whdsync $RP_RELEASE: the scripts are in $SCRIPT_DIR, everything else is in $RP_BASE_DIR"
+}
+
+# ./start.sh --previous-version
+rp_previous_version() {
+    local prev="$RP_STATE_DIR/previous_version" v
+    v="$(sed -n 's/^RP_RELEASE="\([0-9.]*\)".*/\1/p' "$prev/lib.sh" 2>/dev/null | head -1)"
+    if [ -z "$v" ]; then echo "There is no previous version here to go back to."; return "$RP_EXIT_NOWORK"; fi
+    rp_suite_put "$prev" || { echo "It could not be put back completely. The files are in $prev"; return "$RP_EXIT_CONFIG"; }
+    echo "whdsync $v is back (it was $RP_RELEASE)."
+    [ "$RP_UPDATE_CHECK" != "auto" ] || echo "UPDATE_CHECK is \"auto\": set it to \"yes\" or \"no\", or the newer one returns."
     return 0
 }
 

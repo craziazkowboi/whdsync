@@ -83,6 +83,7 @@
 #include <devices/inputevent.h>
 #include <dos/dos.h>
 #include <dos/dosextens.h>
+#include <dos/filehandler.h>
 #include <dos/dostags.h>
 #include <graphics/gfxbase.h>
 #include <graphics/gfxmacros.h>
@@ -112,8 +113,8 @@ void FreeDiskObject(struct DiskObject *icon);
 
 #include <string.h>
 
-#define APP_RELEASE  "0.9.9"
-const char versionTag[] = "$VER: A314RetroplayGUI 0.9.9 (26.12.2026)";
+#define APP_RELEASE  "0.9.10"
+const char versionTag[] = "$VER: A314RetroplayGUI 0.9.10 (31.12.2026)";
 
 /* Room for the ASL requester and a deep drawer walk. SAS/C and libnix read
    this; the icon asks for the same from Workbench. */
@@ -266,7 +267,7 @@ static const char *const vMirror[] = { "HD_Loaders/Games", "JST/Games", "WHDLoad
 static const char *const lMirror[] = { "HD Loaders", "JST", "Magazines", "Demos", "Games",
                                        "Betas", NULL };
 static const char *const vFs[] = { "pfs", "ffs", NULL };
-static const char *const lFs[] = { "PFS - long names (107)",
+static const char *const lFs[] = { "PFS/SFS - long names (107)",
                                    "FFS - short names (30)", NULL };
 static const char *const vOther[] = { "primary", "fallback", "no", NULL };
 static const char *const lOther[] = { "First, before the packs", "Last, after the packs", "Not now", NULL };
@@ -289,6 +290,8 @@ static const char *const vVerify[] = { "auto", "yes", "no", NULL };
 static const char *const lVerify[] = { "Up to 100 files at once", "Always", "Never", NULL };
 static const char *const vNice[] = { "auto", "no", NULL };
 static const char *const lNice[] = { "When nobody is watching", "Never", NULL };
+static const char *const vNew[] = { "yes", "auto", "no", NULL };
+static const char *const lNew[] = { "Ask me first", "Install them by themselves", "Don't look", NULL };
 static const char *const vInstall[] = { "auto", "yes", "no", NULL };
 static const char *const lInstall[] = { "On a Pi, by itself", "Always, by itself", "Never, only tell me", NULL };
 /* ================================================================== */
@@ -332,7 +335,7 @@ static struct Setting settings[] = {
       "Each one is a complete collection of its own on the Pi's\ndrive. The artwork packs they need are fetched to match.\n(VARIANTS)",
       "aga ecs rtg aga-laced ecs-laced", vVariants, lVariants, 0, 0, 0, NULL, " ", 0 },
     { "FILESYSTEM", PG_COLL, K_CHOICE, "Amiga filesystem",
-      "The filename limits to keep to. With PFS, the\ndrive in \"Copy into\" is checked for long names, and made\nready for them if you agree. (FILESYSTEM)",
+      "What your games drive uses; in brackets: what the drive in\n\"Copy into\" has. PFS is made ready for long names, if you\nagree. SFS needs nothing. FFS: 30 characters. (FILESYSTEM)",
       "pfs", vFs, lFs, 0, 0, 0, NULL, NULL, 0 },
     { "AMIGA_NAMES", PG_COLL, K_BOOL, "Make names Amiga-safe",
       "At the end of a run: accented letters lose their accents,\n# ? and \\ become _. - and + are kept. (AMIGA_NAMES)",
@@ -446,9 +449,9 @@ static struct Setting settings[] = {
     { "AUTO_INSTALL", PG_SYS, K_CHOICE, "Install what is missing",
       "Before a run, let the Pi install any tool it needs and\ndoes not have. It never waits for a password.\n(AUTO_INSTALL)",
       "auto", vInstall, lInstall, 0, 0, 0, NULL, NULL, 0 },
-    { "UPDATE_CHECK", PG_SYS, K_BOOL, "Tell me of new releases",
-      "Reads one version number from GitHub. It never\ndownloads anything. (UPDATE_CHECK)",
-      "yes", NULL, NULL, 0, 0, 0, NULL, NULL, 0 },
+    { "UPDATE_CHECK", PG_SYS, K_CHOICE, "New versions",
+      "Once a day this window looks on GitHub for a newer whdsync.\nIt can install it, on the Pi and here. (UPDATE_CHECK)",
+      "yes", vNew, lNew, 0, 0, 0, NULL, NULL, 0 },
     { "NTFY_TOPIC", PG_SYS, K_TEXT, "ntfy topic",
       "Notifications through ntfy.sh when a run fails. (NTFY_TOPIC)",
       "", NULL, NULL, 0, 0, 0, NULL, NULL, 0 },
@@ -480,7 +483,7 @@ static const char *const taskEntries[] = {
 static const char *const variantEntries[] = { "As in settings", "AGA", "ECS", "RTG",
                                               "AGA laced", "ECS laced", NULL };
 static const char *const variantSuffix[]  = { NULL, "aga", "ecs", "rtg", "aga_laced", "ecs_laced" };
-static const char *const fsEntries[]    = { "As in settings", "PFS", "FFS", NULL };
+static const char *const fsEntries[]    = { "As in settings", "PFS/SFS", "FFS", NULL };
 static const char *const detoxEntries[] = { "As in settings", "Use detox", "Don't use detox", NULL };
 static const char *const orderEntries[] = { "As in settings", "Screens, Covers, Titles",
                                             "Screens, Titles, Covers", "Covers, Screens, Titles",
@@ -742,7 +745,7 @@ static struct Widget *rdSimple, *txSimpleCmd, *txTaskCmd, *txRunCmd, *txConf;
 static struct Widget *strPiCmd, *strDrive, *strPiHome, *strPiScripts, *strBase, *strBuild, *cyCopyVariant, *cyCopyMode, *cyRemoved;
 static struct Widget *chkCopyAfter, *strCopyDest, *chkDir[N_DIRS];
 static struct Widget *btStart, *btStop, *btCopy, *btStatus, *btServer, *btHide, *btSave;
-static struct Widget *smStop, *smHide, *smBig, *cyShow, *chkClear;
+static struct Widget *smStop, *smHide, *smBig, *cyShow, *chkClear, *cyUpdates, *txDest;
 static struct Widget *vwOut, *vwHelp, *pnServer;
 
 static struct Window *win = NULL;
@@ -2795,9 +2798,10 @@ static BOOL SaveConf(void)
 static char prefPiCmd[64]          = "pi";
 static char prefDrive[36]          = "PI0:";
 static char prefPiHome[PATH_SIZE]  = "/home/pi";
-static char prefPiScripts[PATH_SIZE] = "whdsync";
-static char prefBase[PATH_SIZE]    = "PROGDIR:";
-static char prefBuild[PATH_SIZE]   = "";
+static char prefPiScripts[PATH_SIZE] = "whdsync/scripts";
+static char prefBase[PATH_SIZE]    = "PI0:whdsync";
+static char prefBuild[PATH_SIZE]   = "PI0:whdsync/build";
+static long prefLooked = 0;                   /* the day this window last looked for a new version */
 static char prefCopyDest[PATH_SIZE] = "";
 static long prefMode = 0, prefSimple = 0, prefCopyAfter = 0, prefCopyMode = 0, prefCopyVariant = 0, prefRemoved = 0;
 static BOOL prefsFound = FALSE;
@@ -2878,6 +2882,7 @@ static void LoadPrefs(void)
         else if (!strcmp(line, "SCREEN_MODE")) ReadFour(eq, prefScreen);
         else if (ParseLong(eq, &v)) {
             if (!strcmp(line, "SHOW_AS")) prefShow = (v >= SH_WINDOW && v <= SH_OWN) ? v : -1;
+            else if (!strcmp(line, "LOOKED")) prefLooked = v;
             else if (!strcmp(line, "CLEAR_OUTPUT")) prefClear = v ? 1 : 0;
             else if (!strcmp(line, "MODE")) prefMode = v ? 1 : 0;
             else if (!strcmp(line, "SIMPLE")) prefSimple = (v >= 0 && v <= 3) ? v : 0;
@@ -2963,6 +2968,7 @@ static BOOL SavePrefs(void)
     ok = PutPrefNum(fh, "COPY_MODE", V(cyCopyMode)) && ok;
     ok = PutPrefNum(fh, "COPY_REMOVED", V(cyRemoved)) && ok;
     ok = PutPrefNum(fh, "COPY_VARIANT", V(cyCopyVariant)) && ok;
+    ok = PutPrefNum(fh, "LOOKED", prefLooked) && ok;
     ok = PutPrefNum(fh, "CLEAR_OUTPUT", V(chkClear)) && ok;
     if (prefShow >= 0) ok = PutPrefNum(fh, "SHOW_AS", prefShow) && ok;
     ok = PutPrefFour(fh, "WINDOW_PLACE", prefWinPos) && ok;
@@ -3943,7 +3949,19 @@ static struct MsgPort *timerPort = NULL;
 static struct timerequest *timerReq = NULL;
 static BOOL timerOpen = FALSE, timerPending = FALSE;
 
-enum { RUN_TASK, RUN_INFO, RUN_SERVER, RUN_MOUNT, RUN_NAMES };   /* the last two are the Amiga's own business */
+enum { RUN_TASK, RUN_INFO, RUN_SERVER, RUN_MOUNT, RUN_NAMES, RUN_SUITE };   /* the last three are this window's own business */
+/* suite.c: whdsync itself, on the Pi and here */
+static BOOL lookDue = TRUE, looked = FALSE;  /* for a new version, since this program started */
+static BOOL restartNow = FALSE;
+static int runFor = 0;                       /* the button that started this run, or 0 */
+static BOOL SuiteLine(char *line);
+static void SuiteNext(BOOL late, long rc);
+static BOOL SuiteHush(void);
+static BOOL SuiteHurry(void);
+static const char *SuiteDoing(void);
+static void NoSuite(int then);
+static void SuiteFound(void);
+static void UseFolder(char *dir);
 static int runKind = RUN_TASK;
 
 /* One command on the Pi, and the console it talks to. There is more than one
@@ -4579,6 +4597,7 @@ static void LineDone(void)
     piDeaf = FALSE;                          /* it speaks */
     if (!strncmp(lineBuf, RC_SENTINEL, sizeof(RC_SENTINEL) - 1)) {
         runRc = ParseLong(lineBuf + sizeof(RC_SENTINEL) - 1, &rc) ? rc : -1;
+        SuiteFound();
         rcAt = ElapsedSeconds() + 1;
         return;
     }
@@ -4588,6 +4607,7 @@ static void LineDone(void)
     if (strstr(lineBuf, "Unable to open a314") || strstr(lineBuf, "Unable to connect to")) sawNoService = TRUE;
     if (runKind == RUN_MOUNT && mountStep == M_ASK) { MountLine(lineBuf); return; }
     if (runKind == RUN_NAMES) NamesLine(lineBuf);
+    if (runKind == RUN_SUITE && SuiteLine(lineBuf)) return;
     if (runKind == RUN_SERVER && lineBuf[0] && serverLines < 7 && strncmp(lineBuf, "Asking the", 10)) {
         const char *s = lineBuf;
         while (*s == ' ') s++;
@@ -4947,11 +4967,11 @@ static BOOL StartRun(const char *cmd, int kind, BOOL copyAfter, const char *suff
     logFollow = TRUE;
     UpdateButtons();
     if (kind < RUN_MOUNT) AddLog(RULE);
-    if (cmd[0] != LOOK) AddLog(cmd);
+    if (cmd[0] != LOOK && !(kind == RUN_SUITE && SuiteHush())) AddLog(cmd);
     if (kind < RUN_MOUNT) AddLog(RULE);
     folderNo = 0;
     folderWas[0] = 0;
-    Doing(kind == RUN_MOUNT ? "Mounting the Pi's drive" : kind == RUN_NAMES ? "Asking how long names may be" : kind == RUN_SERVER ? "Asking the download server"
+    Doing(kind == RUN_MOUNT ? "Mounting the Pi's drive" : kind == RUN_NAMES ? "Asking how long names may be" : kind == RUN_SUITE ? SuiteDoing() : kind == RUN_SERVER ? "Asking the download server"
           : kind == RUN_INFO ? "Asking the Pi" : "Starting on the Pi");
     ShowDoing(0);
     StartTimer();
@@ -4979,6 +4999,15 @@ static void FinishRun(void)
         runState = 0;
         cur = NULL;
         NamesNext(late);
+        if (runState == 0) UpdateButtons();
+        return;
+    }
+    if (runKind == RUN_SUITE) {
+        BOOL late = stepLate;
+        stepLate = FALSE;
+        runState = 0;
+        cur = NULL;
+        SuiteNext(late, runRc);
         if (runState == 0) UpdateButtons();
         return;
     }
@@ -5027,8 +5056,8 @@ static void FinishRun(void)
             a = "The Amiga could not run the Pi command. Check \"Pi command\" on the";
             b = "Set-up page: it is what you type in a Shell to run a Pi program.";
         } else if (sawNoRunner) {
-            a = "The Pi has no " RUNNER " in the scripts folder. Check \"Scripts folder\"";
-            b = "and \"Pi folder\" on the Set-up page: together they are the full path.";
+            a = "The Pi has no " RUNNER " in the scripts folder. That is \"Pi folder\" and";
+            b = "\"Scripts folder\" on the Set-up page together.";
         } else {
             a = "The A314 did not answer. Is the Pi running? It needs a minute or so";
             b = "after switching on. Then try again.";
@@ -5051,6 +5080,11 @@ static void FinishRun(void)
     }
     UpdateButtons();
 
+    if (never && sawNoRunner && !sawNoCommand && runFor && !stopAt) {   /* put it there, and go on */
+        copyAgain = copyAfterRun = FALSE;
+        NoSuite(runFor);
+        return;
+    }
     if (copyAgain) {                                     /* the Pi has opened up its files */
         copyAgain = FALSE;
         if (stopAt || piDeaf) return;
@@ -5130,7 +5164,7 @@ static void RunTick(void)
     static char status[LINE_SIZE];
     long now = ElapsedSeconds();
     if (runState != 1 || RunOver()) return;
-    if ((runKind == RUN_MOUNT && now >= 30) || (runKind == RUN_NAMES && now >= 10)) { LetGo(); return; }
+    if ((runKind == RUN_MOUNT && now >= 30) || (runKind == RUN_NAMES && now >= 10) || (runKind == RUN_SUITE && SuiteHurry() && now >= 60)) { LetGo(); return; }
     if ((cutAt && now >= cutAt + CUT_WAIT) || (rcAt && now >= rcAt + CUT_WAIT)) {
         LetGo();
         return;
@@ -5150,7 +5184,7 @@ static void RunTick(void)
 /* Button actions                                                      */
 /* ================================================================== */
 enum { ID_ADVANCED = -1, ID_NONE = 0, ID_START, ID_STOP, ID_COPY, ID_STATUS, ID_SERVER, ID_SAVE, ID_LOG, ID_MOUNT, ID_NAMES,
-       ID_HIDE, ID_BIG, ID_MODE, ID_CLEAR,
+       ID_HIDE, ID_BIG, ID_MODE, ID_CLEAR, ID_RELEASE,
        ID_TOOL = 20 };
 static BOOL wantQuit = FALSE;
 static void DoAction(int id);
@@ -5316,6 +5350,15 @@ static BOOL SameDisk(const char *a, const char *b)
     return same;
 }
 
+/* "X/scripts" -> "X". FALSE: it isn't in a folder of that name. */
+static BOOL CutScripts(char *path)
+{
+    int n = (int)strlen(path);
+    if (n < 9 || strcmp(path + n - 8, "/scripts")) return FALSE;
+    path[n - 8] = 0;
+    return TRUE;
+}
+
 /* Is dir the whdsync folder? */
 static BOOL HasScripts(const char *dir)
 {
@@ -5433,6 +5476,11 @@ static void Mounted(const char *drive)
     SetStatus(text);
     piDeaf = FALSE;
 
+    /* Up to 0.9.9 the scripts were mostly in whdsync itself */
+    if (sub[0] != '/' && JoinPath(drive, sub, dir, sizeof dir) && !HasScripts(dir) && CutScripts(dir) && HasScripts(dir)) {
+        CopyStr(text, sub, sizeof text);
+        if (CutScripts(text)) { SetT(strPiScripts, text); AddLog2("Scripts folder is ", text); }
+    }
     if (sub[0] != '/' && JoinPath(drive, sub, dir, sizeof dir) && HasScripts(dir)) {
         /* The scripts are on the drive: then both sides have to mean the same folder */
         if (mountPath[0] && strcmp(mountPath, T(strPiHome)) && IsSafeFieldText(mountPath)) {
@@ -5462,9 +5510,11 @@ static void Mounted(const char *drive)
             }
         }
     }
-    CheckBase();
+    if (JoinPath(drive, sub, dir, sizeof dir) && sub[0] != '/' && HasScripts(dir)) UseFolder(dir);
+    else CheckBase();
     if (!confFound && !AnySettingChanged()) ReloadConf();
     RefreshTaskPage();
+    if (!looked) lookDue = TRUE;
     CopyStr(text, drive, sizeof text);
     AppendStr(text, " is mounted, and answers.", sizeof text);
     SetStatus(text);
@@ -5683,6 +5733,7 @@ static int namesStep = N_ASK, namesThen = 0;
 static long namesNow = 0;                    /* what it answered; 0 not a number */
 static BOOL namesNo = FALSE;                 /* not a PFS3 drive */
 static char namesDrive[64], namesDone[64];   /* asked now; and settled, until this program ends */
+static char kindDone[64];                    /* its filesystem does not suit the setting: leave it */
 
 /* What setfnsize said */
 static void NamesLine(const char *line)
@@ -5752,12 +5803,114 @@ static BOOL NamesMatter(int id)
     return pfs;
 }
 
-/* Before games are copied, and when PFS or the drawer for them is chosen.
-   FALSE: it is being asked first, and id follows by itself. */
+/* What kind of drive is it? Its mount data says; nothing is asked of the drive. */
+enum { FS_UNKNOWN, FS_PFS, FS_SFS, FS_FFS, FS_LONG };
+static int KindOfType(ULONG t)
+{
+    switch (t >> 8) {
+    case 0x534653: return FS_SFS;                        /* SFS */
+    case 0x444F53: return (t & 255) < 6 ? FS_FFS : FS_LONG;     /* DOS; 6 and 7 are FFS with long names */
+    case 0x504653: case 0x504453: case 0x414653:         /* PFS, PDS, AFS */
+    case 0x6D7541: case 0x6D7550: return FS_PFS;         /* muAF, muPF */
+    }
+    return FS_UNKNOWN;
+}
+
+static int FsKind(const char *drive)
+{
+    struct MsgPort *port = DeviceProc((STRPTR)drive);
+    struct RootNode *root = (struct RootNode *)((struct DosLibrary *)DOSBase)->dl_Root;
+    struct DeviceNode *d;
+    ULONG type = 0;
+    if (!port || !root) return FS_UNKNOWN;
+    Forbid();
+    d = (struct DeviceNode *)BADDR(((struct DosInfo *)BADDR(root->rn_Info))->di_DevInfo);
+    for (; d && !type; d = (struct DeviceNode *)BADDR(d->dn_Next)) {
+        struct FileSysStartupMsg *m;
+        ULONG *env;
+        if (d->dn_Type != DLT_DEVICE || d->dn_Task != port || (ULONG)d->dn_Startup < 256) continue;
+        m = (struct FileSysStartupMsg *)BADDR(d->dn_Startup);
+        if (!TypeOfMem(m)) continue;
+        env = (ULONG *)BADDR(m->fssm_Environ);
+        if (env && TypeOfMem(env) && env[0] >= DE_DOSTYPE && env[0] < 64) type = env[DE_DOSTYPE];
+    }
+    Permit();
+    return KindOfType(type);
+}
+
+/* The drive of "Copy into", and what it means for the setting "Amiga
+   filesystem": beside that setting, and under "Copy into". */
+static int destKind = FS_UNKNOWN;
+static char destNote[90] = "", fsLabel[32] = "Amiga filesystem";
+static const char *const kindName[] = { "", " (PFS)", " (SFS)", " (FFS)", " (FFS)" };
+
+static BOOL ShortNames(void) { return (cyFsSetting && V(cyFsSetting) == 1) ? TRUE : FALSE; }
+
+static void RefreshDest(void)
+{
+    static char drive[64];
+    const char *t;
+    destKind = FS_UNKNOWN;
+    if (!DestDrive(drive, sizeof drive)) CopyStr(destNote, "Which filesystem the drive has will be shown here.", sizeof destNote);
+    else {
+        CopyStr(destNote, drive, sizeof destNote);
+        if (!NameThere(drive)) t = " is not there.";
+        else switch (destKind = FsKind(drive)) {
+        case FS_PFS:  t = ShortNames() ? " is PFS. On Set-up, choose PFS/SFS." : " is PFS. A copy first checks that it allows long names."; break;
+        case FS_SFS:  t = ShortNames() ? " is SFS. On Set-up, choose PFS/SFS." : " is SFS. Long names are fine: nothing to do."; break;
+        case FS_LONG: t = ShortNames() ? " is FFS with long names. Choose PFS/SFS." : " is FFS with long names: nothing to do."; break;
+        case FS_FFS:  t = ShortNames() ? " is FFS, and the setting fits." : " is FFS: 30 characters. On Set-up, choose FFS."; break;
+        default:      t = " has a filesystem this program doesn't know."; break;
+        }
+        AppendStr(destNote, t, sizeof destNote);
+    }
+    CopyStr(fsLabel, "Amiga filesystem", sizeof fsLabel);
+    AppendStr(fsLabel, kindName[destKind], sizeof fsLabel);
+    if (cyFsSetting) { cyFsSetting->label = fsLabel; Redraw(cyFsSetting); }
+    Redraw(txDest);
+}
+
+/* The drive and the setting don't go together. FALSE: Cancel. */
+static BOOL AskKind(int id, BOOL ffs)
+{
+    static char text[LINE_SIZE];
+    long r;
+    CopyStr(text, namesDrive, sizeof text);
+    if (ffs) AppendStr(text, " is an FFS drive, which keeps 30 characters of a\nname. \"Amiga filesystem\" is set to PFS/SFS, for long\n"
+                             "names.\n\nSet it to FFS? Then the next build makes names that fit.", sizeof text);
+    else {
+        AppendStr(text, destKind == FS_PFS ? " is a PFS drive" : destKind == FS_SFS ? " is an SFS drive" : " is an FFS drive for long names", sizeof text);
+        AppendStr(text, ", which can have long names.\n\"Amiga filesystem\" is set to FFS, which cuts them to 30\n"
+                        "characters.\n\nSet it to PFS/SFS? The next build then keeps the names\nwhole.", sizeof text);
+    }
+    r = Ask(id ? (ffs ? "_Set it to FFS|_Go on|_Cancel" : "_Set it to PFS/SFS|_Go on|_Cancel")
+               : (ffs ? "_Set it to FFS|_Leave it" : "_Set it to PFS/SFS|_Leave it"), text);
+    if (id && r == 0) { SetStatus("Cancelled. Nothing was changed."); return FALSE; }
+    if (r == 1) {
+        SetV(cyFsSetting, ffs ? 1 : 0);
+        RefreshTaskPage();
+        SetStatus("Changed. Press \"Save settings\" to keep it.");
+    } else CopyStr(kindDone, namesDrive, sizeof kindDone);
+    RefreshDest();
+    return TRUE;
+}
+
+/* Before games are copied, and when the filesystem or the drawer for them is
+   chosen. FALSE: it is being asked first, and id follows by itself. */
 static BOOL NamesReady(int id)
 {
-    if (!v36 || runState != 0 || !NamesMatter(id) || !DestDrive(namesDrive, sizeof namesDrive)) return TRUE;
-    if (SameName(namesDrive, namesDone) || !NameThere(namesDrive)) return TRUE;
+    BOOL ffs;
+    if (runState != 0 || !DestDrive(namesDrive, sizeof namesDrive) || !NameThere(namesDrive)) return TRUE;
+    if (id == ID_START && (!V(chkCopyAfter) || (advanced && !(TB(V(rdTask)) & MASK_COPY)))) return TRUE;
+    RefreshDest();
+    ffs = destKind == FS_FFS ? TRUE : FALSE;
+    if (destKind != FS_UNKNOWN && cyFsSetting && ffs != ShortNames() && !SameName(namesDrive, kindDone)
+        && !(id == ID_START && advanced && (TB(V(rdTask)) & MASK_FS) && V(cyFs))          /* set for this run */
+        && !AskKind(id, ffs)) return FALSE;
+    if (!id && destKind != FS_UNKNOWN && destKind != FS_PFS && !AnySettingChanged()) SetStatus(destNote);
+    /* setfnsize: for PFS, or when it is not known what the drive has */
+    if (destKind != FS_PFS && destKind != FS_UNKNOWN) return TRUE;
+    if (!v36 || SameName(namesDrive, namesDone) || !NamesMatter(id)) return TRUE;
     namesThen = id;
     return StartNames(N_ASK) ? FALSE : TRUE;
 }
@@ -5771,6 +5924,18 @@ static void CheckNames(void)
         return;
     }
     if (!NameThere(namesDrive)) { Ask("_OK", "The drive in \"Copy into\" is not there."); return; }
+    switch (FsKind(namesDrive)) {
+    case FS_SFS:
+        Ask("_OK", "This is an SFS drive. It takes long names as it is, so\nthere is nothing to do. (setfnsize is only for PFS.)");
+        return;
+    case FS_LONG:
+        Ask("_OK", "This FFS drive was made for long names, so there is\nnothing to do. (setfnsize is only for PFS.)");
+        return;
+    case FS_FFS:
+        if (ShortNames()) Ask("_OK", "This is an FFS drive: it keeps 30 characters of a name.\n\"Amiga filesystem\" is set to FFS, so the names will fit.");
+        else { destKind = FS_FFS; AskKind(0, TRUE); }
+        return;
+    }
     namesThen = 0;
     if (page != P_OUT) GoPage(P_OUT);
     StartNames(N_ASK);
@@ -5840,18 +6005,502 @@ static void NamesNext(BOOL late)
         else { namesThen = 0; SetStatus("Cancelled. Nothing was changed."); }
         return;
     }
-    if (namesNo) AppendStr(text, "\nis not a PFS3 drive, so setfnsize can't be used on it.\n\n"
-                                 "An ordinary FFS drive cuts names off after 30 characters.\n"
-                                 "For one of those, set \"Amiga filesystem\" on the\n"
-                                 "Collections page to FFS, and build again.", sizeof text);
+    if (namesNo) AppendStr(text, "\nis not a PFS drive, so setfnsize can't be used on it.\n\n"
+                                 "SFS: nothing to do. It takes long names as it is.\n"
+                                 "FFS: it cuts names off after 30 characters. Set \"Amiga\n"
+                                 "filesystem\" on the Set-up page to FFS, and build again.", sizeof text);
     else if (namesStep != N_ASK) AppendStr(text, " still does not take long names.\nWhat setfnsize said is on the Output page.", sizeof text);
     else AppendStr(text, late ? ": setfnsize did not answer.\n" : ": setfnsize did not say how long names may be.\nWhat it said is on the Output page.\n", sizeof text);
     if (!namesNo) AppendStr(text, "\nIf its filename size is not 107, copying games with long\nnames could corrupt the drive.", sizeof text);
     r = Ask(namesThen ? "_Go on|_Cancel" : "_OK", text);
     if (namesThen && r != 1) { namesThen = 0; SetStatus("Cancelled. Nothing was changed."); return; }
-    NamesSettled(namesNo ? " is not a PFS3 drive: name length not checked."
+    NamesSettled(namesNo ? " is not a PFS drive: nothing was changed."
                  : namesStep == N_ASK ? ": name length not known." : " still does not take long names.");
 }
+/* ================================================================== */
+/* whdsync itself: put on the Pi when it isn't there, and kept up to   */
+/* date, the scripts there and this program here. All of it comes from */
+/* the repository on GitHub.                                           */
+/* ================================================================== */
+#define SUITE_URL "https://codeload.github.com/craziazkowboi/whdsync/tar.gz/main"
+enum { S_LOOK, S_GET, S_WGET, S_TIDY, S_NEW };
+static int suiteStep = S_LOOK, suiteThen = 0;
+static BOOL suiteQuiet = FALSE;              /* looked by itself: only say what matters */
+static BOOL suiteOk = FALSE;                 /* it said "@@ok" */
+static BOOL suiteMade = FALSE;               /* put there already, since this program started */
+static BOOL askedPath = FALSE;
+static char otherOf[PATH_SIZE], otherDone[PATH_SIZE];  /* see NoSuite() */
+static char before[LINE_SIZE];               /* what the status line said before looking */
+static char relPi[16], relNew[16];           /* the versions on the Pi, and on GitHub */
+static char ownPath[PATH_SIZE + 40];         /* this program, for the Shell */
+
+/* Is version a newer than b? "0.9.10" is newer than "0.9.9". */
+static BOOL Newer(const char *a, const char *b)
+{
+    long x, y;
+    while (*a || *b) {
+        for (x = 0; *a >= '0' && *a <= '9'; a++) x = x * 10 + (*a - '0');
+        for (y = 0; *b >= '0' && *b <= '9'; b++) y = y * 10 + (*b - '0');
+        if (x != y) return x > y ? TRUE : FALSE;
+        if (*a) a++;
+        if (*b) b++;
+    }
+    return FALSE;
+}
+
+static BOOL IsVersion(const char *s)
+{
+    int n = 0;
+    for (; *s; s++, n++) if (!((*s >= '0' && *s <= '9') || (*s == '.' && n))) return FALSE;
+    return n > 0 && n < 13 ? TRUE : FALSE;
+}
+
+static BOOL SuiteHush(void)  { return (suiteQuiet && suiteStep == S_LOOK) ? TRUE : FALSE; }
+static BOOL SuiteHurry(void) { return (suiteStep == S_LOOK || suiteStep == S_TIDY) ? TRUE : FALSE; }
+static const char *SuiteDoing(void)
+{
+    return suiteStep == S_LOOK ? "Looking for a new version of whdsync" : suiteStep == S_NEW ? "Installing the new version"
+         : "Putting whdsync on the Pi";
+}
+
+/* What the Pi says for this window alone. TRUE: not for the Output page. */
+static BOOL SuiteLine(char *line)
+{
+    static const char is[] = "@@whdsync-release=";
+    char *p;
+    if (!strcmp(line, "@@ok")) { suiteOk = TRUE; return TRUE; }
+    if (!strncmp(line, is, sizeof is - 1)) {
+        p = strchr(line += sizeof is - 1, ',');
+        if (p) {
+            *p++ = 0;
+            if (IsVersion(line)) CopyStr(relPi, line, sizeof relPi);
+            if (IsVersion(p)) CopyStr(relNew, p, sizeof relNew);
+        }
+        return TRUE;
+    }
+    return SuiteHush();
+}
+
+/* The scripts folder as this Amiga sees it. FALSE: it isn't on the Pi's drive. */
+static BOOL ScriptsHere(char *out, int size)
+{
+    static char pi[PATH_SIZE], drive[36];
+    const char *top = PiTop();
+    int n = (int)strlen(top);
+    if (ScriptsPath(pi, sizeof pi) || !DriveName(drive, sizeof drive) || !NameThere(drive)) return FALSE;
+    while (n > 0 && top[n - 1] == '/') n--;
+    if (strncmp(pi, top, n)) return FALSE;
+    if (!pi[n]) return CopyStr(out, drive, size);
+    return pi[n] == '/' ? JoinPath(drive, pi + n + 1, out, size) : FALSE;
+}
+
+/* From here on the settings and the build folder are those of dir */
+static void UseFolder(char *dir)
+{
+    static char own[PATH_SIZE];
+    CutScripts(dir);
+    BaseFolder(own, sizeof own);
+    if (strcmp(own, dir) && !HasScripts(own)) {
+        SetT(strBase, dir);
+        AddLog2("The whdsync folder, from here, is ", dir);
+    }
+    CheckBase();
+    if (!confFound && !AnySettingChanged()) ReloadConf();
+    RefreshTaskPage();
+}
+
+/* ------------------------------------------------- looking for a newer one */
+static BOOL StartSuite(int step, const char *cmd)
+{
+    suiteStep = step;
+    suiteOk = FALSE;
+    if (step != S_LOOK) { suiteQuiet = FALSE; if (page != P_OUT) GoPage(P_OUT); }
+    return StartRun(cmd, RUN_SUITE, FALSE, NULL);
+}
+
+static void LookForNew(BOOL quietly)
+{
+    static char cmd[CMD_SIZE], why[LINE_SIZE];
+    if (!BuildInfo(cmd, sizeof cmd, "--check-update", why, sizeof why)) {
+        if (!quietly) Ask("_OK", why);
+        return;
+    }
+    lookDue = FALSE;
+    looked = TRUE;
+    suiteQuiet = quietly;
+    CopyStr(before, statusText, sizeof before);
+    suiteThen = 0;
+    relPi[0] = relNew[0] = 0;
+    if (!quietly && page != P_OUT) GoPage(P_OUT);
+    StartSuite(S_LOOK, cmd);
+}
+
+/* Once after the start, when the Pi's drive is there: at most once a day (an
+   Amiga without a clock is always in 1978: there, at every start), but always
+   when the scripts are not to be seen. */
+static void FirstLook(void)
+{
+    static char dir[PATH_SIZE], drive[36];
+    struct DateStamp now;
+    if (!DriveName(drive, sizeof drive) || !NameThere(drive) || piDeaf) return;
+    lookDue = FALSE;
+    if (!T(strPiCmd)[0]) return;
+    DateStamp(&now);
+    if (ScriptsHere(dir, sizeof dir) && HasScripts(dir)
+        && (V(cyUpdates) == 2 || (prefLooked == now.ds_Days && now.ds_Days > 16000))) return;
+    prefLooked = now.ds_Days;
+    LookForNew(TRUE);
+}
+
+/* ------------------------------------------------------ this program itself */
+/* The version in the file VERSION of a whdsync folder */
+static BOOL FolderVersion(const char *dir, char *out, int size)
+{
+    static char path[PATH_SIZE], line[LINE_SIZE];
+    int n;
+    out[0] = 0;
+    if (!JoinPath(dir, "VERSION", path, sizeof path) || !Exists(path) || !OpenLines(path)) return FALSE;
+    if (GetLine(line, sizeof line)) {
+        for (n = 0; line[n] > ' '; n++) ;
+        line[n] = 0;
+        if (IsVersion(line)) CopyStr(out, line, size);
+    }
+    CloseLines();
+    return out[0] ? TRUE : FALSE;
+}
+
+/* Is this file a program of this kind, whole, and of that version? Every
+   program begins with 00 00 03 F3; "$VER:" says what it is. to: also copy it. */
+static BOOL TakeProgram(const char *from, const char *ver, const char *to)
+{
+    static char want[60];
+    UBYTE *buf = (UBYTE *)AllocMem(8192, MEMF_PUBLIC);
+    BPTR in = Open((STRPTR)from, MODE_OLDFILE), out = 0;
+    LONG n, i, at = 0, total = 0;
+    BOOL ok, found = FALSE;
+    CopyStr(want, "VER: " N_PROGRAM " ", sizeof want);
+    AppendStr(want, ver, sizeof want);
+    AppendStr(want, " ", sizeof want);
+    if (to && buf && in) out = Open((STRPTR)to, MODE_NEWFILE);
+    ok = (buf && in && (!to || out)) ? TRUE : FALSE;
+    while (ok && (n = Read(in, buf, 8192)) != 0) {
+        if (n < 0 || (total == 0 && (n < 4 || buf[0] || buf[1] || buf[2] != 3 || buf[3] != 0xF3))) { ok = FALSE; break; }
+        for (i = 0; i < n && !found; i++) {
+            if (buf[i] == (UBYTE)want[at]) at++;
+            else at = buf[i] == (UBYTE)want[0] ? 1 : 0;
+            if (!want[at]) found = TRUE;
+        }
+        if (out && Write(out, buf, n) != n) ok = FALSE;
+        total += n;
+    }
+    if (in) Close(in);
+    if (out && !CloseOK(out)) ok = FALSE;
+    if (buf) FreeMem(buf, 8192);
+    if (!found || total < 50000) ok = FALSE;
+    if (!ok && to && out) DeleteFile((STRPTR)to);
+    return ok;
+}
+
+/* "Work:Tools/A314RetroplayGUI", for starting it again */
+static BOOL WhereAmI(void)
+{
+    static char way[PATH_SIZE];
+    const UBYTE *b;
+    BPTR lock = Lock((STRPTR)fProgram, ACCESS_READ);
+    int i;
+    ownPath[0] = 0;
+    if (!lock) return FALSE;
+    if (!((struct FileLock *)BADDR(lock))->fl_Volume) { UnLock(lock); return FALSE; }
+    b = (const UBYTE *)BADDR(((struct DeviceList *)BADDR(((struct FileLock *)BADDR(lock))->fl_Volume))->dl_Name);
+    for (i = 0; i < b[0] && i < 36; i++) ownPath[i] = (char)b[i + 1];
+    ownPath[i] = 0;
+    AppendStr(ownPath, ":", sizeof ownPath);
+    if (!WayDown(lock, way, sizeof way) || !AppendStr(ownPath, way, sizeof ownPath)
+        || strchr(ownPath, '"') || strchr(ownPath, '*')) ownPath[0] = 0;
+    return ownPath[0] ? TRUE : FALSE;
+}
+
+/* The scripts may be newer than this program: then the one that came with
+   them takes its place. FALSE: nothing to do. */
+static BOOL NewProgram(BOOL ask)
+{
+    static char dir[PATH_SIZE], from[PATH_SIZE], ver[16], fresh[48], text[LINE_SIZE];
+    BOOL placed = FALSE;
+    if (!ScriptsHere(dir, sizeof dir)) BaseFolder(dir, sizeof dir);
+    if (!FolderVersion(dir, ver, sizeof ver) && (!CutScripts(dir) || !FolderVersion(dir, ver, sizeof ver))) return FALSE;
+    if (!Newer(ver, APP_RELEASE)) return FALSE;
+    if (!JoinPath(dir, N_PROGRAM, from, sizeof from) || !Exists(from) || !TakeProgram(from, ver, NULL)) {
+        AddLog2("The Pi has whdsync ", ver);
+        AddLog("but no usable " N_PROGRAM " beside it. Copy that from the release yourself.");
+        return FALSE;
+    }
+    if (ask) {
+        CopyStr(text, "The scripts on the Pi are version ", sizeof text);
+        AppendStr(text, ver, sizeof text);
+        AppendStr(text, ",\nthis program on the Amiga is " APP_RELEASE ".\n\nReplace it with the new one, which is on the Pi's drive?", sizeof text);
+        if (Ask("_Replace it|_Not now", text) != 1) return FALSE;
+    }
+    WhereAmI();
+    if (!Exists(fProgram)) AddLog(N_PROGRAM " has another name here, so copy the new one yourself, from");
+    else if (TakeProgram(fProgram, ver, NULL)) placed = TRUE;         /* it is the one on the Pi */
+    else {
+        CopyStr(fresh, fProgram, sizeof fresh);
+        AppendStr(fresh, ".new", sizeof fresh);
+        if (!TakeProgram(from, ver, fresh)) AddLog("The new " N_PROGRAM " could not be written. Copy it yourself, from");
+        else if (!DeleteFile((STRPTR)fProgram) || !Rename((STRPTR)fresh, (STRPTR)fProgram)) {
+            AddLog("The old " N_PROGRAM " could not be replaced. The new one is beside it,");
+            AddLog("with .new behind its name, and also here:");
+        } else placed = TRUE;
+    }
+    if (!placed) { AddLog2("  ", from); SetStatus("This program was not replaced. The Output page says why."); return TRUE; }
+    AddLog2("This program is replaced by version ", ver);
+    SetStatus("Installed. The new version of this window comes with the next start.");
+    if (ownPath[0] && (!ask || Ask("_Start it now|_Later", "The new version of this window is installed.\n\n"
+                                                           "Close this one, and start the new one?") == 1)) {
+        restartNow = wantQuit = TRUE;
+    }
+    return TRUE;
+}
+
+/* After the window has gone and everything has been given back */
+static void StartAgain(void)
+{
+    static char cmd[PATH_SIZE + 80];
+    BPTR in, out;
+    if (!restartNow || !ownPath[0]) return;
+    CopyStr(cmd, "Run <NIL: >NIL: \"", sizeof cmd);
+    AppendStr(cmd, ownPath, sizeof cmd);
+    AppendStr(cmd, "\"", sizeof cmd);
+    in = Open((STRPTR)"NIL:", MODE_OLDFILE);
+    out = Open((STRPTR)"NIL:", MODE_OLDFILE);
+    if (v36) {
+        struct TagItem tags[3];
+        tags[0].ti_Tag = SYS_Input;  tags[0].ti_Data = (ULONG)in;
+        tags[1].ti_Tag = SYS_Output; tags[1].ti_Data = (ULONG)out;
+        tags[2].ti_Tag = TAG_DONE;   tags[2].ti_Data = 0;
+        SystemTagList((STRPTR)cmd, tags);
+    } else Execute((STRPTR)cmd, in, out);
+    if (in) Close(in);
+    if (out) Close(out);
+}
+
+/* --------------------------------------------- putting it on the Pi */
+/* One command for the Pi's bash. It has no $ and no asterisk in it, which mean
+   something to the Amiga's Shell, and stays under 255 characters, which is
+   all the pi command can hand on in one piece; and all a 1.3 command line
+   has room for. What is made belongs to whoever has the folder around it. */
+static BOOL GetCommand(char *cmd, int size, BOOL wget)
+{
+    static char dir[PATH_SIZE], text[CMD_SIZE];
+    int n, most = v36 ? 255 : 240;
+    if (ScriptsPath(dir, sizeof dir) || !IsSafeFieldText(dir) || strchr(dir, ' ') || !IsSafeFieldText(T(strPiCmd))) return FALSE;
+    n = (int)strlen(dir);
+    if (n > 1 && dir[n - 1] == '/') dir[n - 1] = 0;
+    CopyStr(text, "mkdir -p ", sizeof text);
+    AppendStr(text, dir, sizeof text);
+    AppendStr(text, "/.n&&cd ", sizeof text);
+    AppendStr(text, dir, sizeof text);
+    AppendStr(text, wget ? "&&wget -qO- " : "&&curl -fsSL ", sizeof text);
+    AppendStr(text, SUITE_URL "|tar xzC .n --strip=1&&cp -a .n/. .&&rm -r .n&&echo @@ok", sizeof text);
+    if (strlen(text) + 28 <= (ULONG)most) AppendStr(text, CutScripts(dir) ? "&&chown -R --ref=../.. .." : "&&chown -R --ref=.. .", sizeof text);
+    if (strlen(text) > (ULONG)most) return FALSE;
+    CopyStr(cmd, T(strPiCmd), size);
+    AppendStr(cmd, " bash -c \"", size);
+    AppendStr(cmd, text, size);
+    return AppendStr(cmd, "\"", size);
+}
+
+/* A folder at the top of the Pi's drive that has the scripts in it */
+static BOOL FindScripts(char *name, int size)
+{
+    static char drive[36], dir[PATH_SIZE];
+    struct FileInfoBlock *fib;
+    BPTR lock;
+    BOOL found = FALSE;
+    if (!DriveName(drive, sizeof drive) || !NameThere(drive)) return FALSE;
+    fib = NewFib();
+    lock = Lock((STRPTR)drive, ACCESS_READ);
+    if (fib && lock && Examine(lock, fib))
+        while (!found && ExNext(lock, fib)) {
+            if (fib->fib_DirEntryType <= 0 || fib->fib_FileName[0] == '.') continue;
+            if (!JoinPath(drive, (const char *)fib->fib_FileName, dir, sizeof dir) || !HasScripts(dir)) continue;
+            found = CopyStr(name, (const char *)fib->fib_FileName, size - 9);
+        }
+    if (lock) UnLock(lock);
+    FreeFib(fib);
+    if (found && JoinPath(drive, name, dir, sizeof dir) && AppendStr(dir, "/scripts/start.sh", sizeof dir) && Exists(dir))
+        AppendStr(name, "/scripts", size);
+    return found;
+}
+
+/* The Pi says there is no whdsync in the folder on the Set-up page. then: the
+   button that was pressed, to go on with afterwards. */
+static void NoSuite(int then)
+{
+    static char cmd[CMD_SIZE], dir[PATH_SIZE], name[PATH_SIZE], text[LINE_SIZE], drive[36];
+    const char *sub = T(strPiScripts), *why = ScriptsPath(dir, sizeof dir);
+    BOOL here = (DriveName(drive, sizeof drive) && NameThere(drive)) ? TRUE : FALSE;
+    int n;
+    if (why) { Ask("_OK", why); return; }
+    /* Up to 0.9.9 the scripts were mostly in the whdsync folder itself: look one
+       folder up, or down in "scripts", before anything else */
+    if (otherOf[0]) {                                    /* not there either */
+        SetT(strPiScripts, otherOf);
+        otherOf[0] = 0;
+        ScriptsPath(dir, sizeof dir);
+    } else if (strcmp(otherDone, dir)) {
+        CopyStr(otherDone, dir, sizeof otherDone);
+        CopyStr(name, sub, sizeof name);
+        if ((CutScripts(name) && name[0]) || AppendStr(name, "/scripts", sizeof name)) {
+            CopyStr(otherOf, sub, sizeof otherOf);
+            SetT(strPiScripts, name);
+            GoOn(then);
+            return;
+        }
+    }
+    if (suiteMade) {
+        AddLog2("whdsync was put on the Pi, but it is not in ", dir);
+        SetStatus("The scripts are not where the Set-up page says.");
+        return;
+    }
+    /* Which folder of the Pi is its drive here? "Mount Pi" asks that */
+    if (here && !mountPath[0] && !askedPath) { askedPath = TRUE; StartMount(then); return; }
+    if (here && mountPath[0] && sub[0] != '/' && T(strPiHome)[0] == '/') {
+        n = (int)strlen(mountPath);
+        if (n > 1 && (strncmp(T(strPiHome), mountPath, n) || (T(strPiHome)[n] && T(strPiHome)[n] != '/'))
+            && IsSafeFieldText(mountPath)) {
+            SetT(strPiHome, mountPath);
+            AddLog2("Pi folder is now that of the drive: ", mountPath);
+            GoOn(then);
+            return;
+        }
+    }
+    if (here && FindScripts(name, sizeof name)) {
+        CopyStr(text, "On the Pi there is no whdsync in\n   ", sizeof text);
+        AppendStr(text, dir, sizeof text);
+        AppendStr(text, "\nbut there is one on its drive, in\n   ", sizeof text);
+        AppendStr(text, name, sizeof text);
+        AppendStr(text, "\n\nUse that one?", sizeof text);
+        n = (int)Ask("_Use that one|_Make a new one|_Cancel", text);
+        if (n == 1) {
+            CopyStr(text, PiTop(), sizeof text);
+            if (strcmp(text, T(strPiHome))) { JoinPath(text, name, dir, sizeof dir); SetT(strPiScripts, dir); }
+            else SetT(strPiScripts, name);
+            if (JoinPath(drive, name, dir, sizeof dir)) UseFolder(dir);
+            GoOn(then);
+            return;
+        }
+        if (n != 2) { SetStatus("Cancelled. Set \"Scripts folder\" on the Set-up page."); return; }
+    } else if (!here) {
+        CopyStr(text, "On the Pi there is no whdsync in\n   ", sizeof text);
+        AppendStr(text, dir, sizeof text);
+        AppendStr(text, "\n\nDownload it from GitHub, and put it there?", sizeof text);
+        if (Ask("_Put it there|_Cancel", text) != 1) { SetStatus("Cancelled. Set \"Scripts folder\" on the Set-up page."); return; }
+    }
+    if (!GetCommand(cmd, sizeof cmd, FALSE)) {
+        Ask("_OK", "whdsync can't be put on the Pi by this window: the scripts\n"
+                   "folder on the Set-up page is too long, or has a space in it.");
+        return;
+    }
+    suiteThen = then;
+    AddLog(RULE);
+    AddLog2("There is no whdsync on the Pi yet. It is downloaded from GitHub, into ", dir);
+    StartSuite(S_GET, cmd);
+}
+
+/* A script has been started in the scripts folder: it is the right one */
+static void SuiteFound(void) { otherOf[0] = 0; }
+
+/* It is there now */
+static void SuiteIsThere(void)
+{
+    static char dir[PATH_SIZE];
+    int then = suiteThen;
+    suiteThen = 0;
+    suiteMade = TRUE;
+    if (ScriptsHere(dir, sizeof dir)) UseFolder(dir);
+    if (!ScriptsPath(dir, sizeof dir)) AddLog2("whdsync is on the Pi now, in ", dir);
+    if (NewProgram(TRUE) && restartNow) return;
+    if (then && then != ID_RELEASE) { GoOn(then); return; }
+    GoPage(P_SETUP);
+    SetStatus("whdsync is on the Pi now. Choose the filesystem, then \"Save settings\".");
+}
+
+/* A newer one, or scripts from before they could say their version */
+static void OfferNew(void)
+{
+    static char cmd[CMD_SIZE], text[LINE_SIZE], why[LINE_SIZE];
+    BOOL old = relPi[0] ? FALSE : TRUE;
+    if (V(cyUpdates) != 1) {
+        CopyStr(text, old ? "The scripts on the Pi are older than this program." : "There is a new version of whdsync: ", sizeof text);
+        AppendStr(text, relNew, sizeof text);
+        if (!old) { AppendStr(text, "\nThe Pi has ", sizeof text); AppendStr(text, relPi, sizeof text); }
+        AppendStr(text, "\n\nDownload it from GitHub and install it, on the Pi and here?\n"
+                        "Your settings, downloads and games stay as they are.", sizeof text);
+        if (Ask("_Install it|_Not now", text) != 1) { SetStatus("Not installed. Tools, \"Look for a new version\", asks again."); return; }
+    }
+    if (old) {
+        if (GetCommand(cmd, sizeof cmd, FALSE)) StartSuite(S_GET, cmd);
+        else SetStatus("The path of the scripts folder is too long for that.");
+    } else if (BuildInfo(cmd, sizeof cmd, "--update-suite", why, sizeof why)) StartSuite(S_NEW, cmd);
+}
+
+/* A step has ended */
+static void SuiteNext(BOOL late, long rc)
+{
+    static char cmd[CMD_SIZE], why[LINE_SIZE], text[LINE_SIZE];
+    if (stopAt) { suiteThen = 0; SetStatus("Stopped."); return; }
+    if (sawNoCommand || sawNoService) {
+        suiteThen = 0;
+        if (!suiteQuiet) AddLog(sawNoCommand ? "The Amiga could not run the Pi command: see the Set-up page." : "The A314 did not answer. Is the Pi running?");
+        SetStatus(sawNoCommand ? "The Pi command on the Set-up page did not work." : "The Pi does not answer yet.");
+        return;
+    }
+    switch (suiteStep) {
+    case S_LOOK:
+        if (sawNoRunner) { NoSuite(suiteThen ? suiteThen : ID_RELEASE); return; }
+        if (late || (rc < 0 && !relPi[0])) { SetStatus(suiteQuiet ? before : "It could not be found out. The Output page may say why."); return; }
+        if (!relPi[0] || (relNew[0] && Newer(relNew, relPi))) { OfferNew(); return; }
+        if (NewProgram(V(cyUpdates) != 1 ? TRUE : FALSE)) return;
+        if (suiteQuiet) { SetStatus(before); return; }
+        if (!relNew[0]) { SetStatus("GitHub could not be reached. The Output page may say more."); return; }
+        CopyStr(text, "whdsync ", sizeof text);
+        AppendStr(text, relPi, sizeof text);
+        AppendStr(text, " is the newest version.", sizeof text);
+        SetStatus(text);
+        return;
+    case S_GET:
+        if (!suiteOk && GetCommand(cmd, sizeof cmd, TRUE)) {      /* a Pi without curl has wget */
+            StartSuite(S_WGET, cmd);
+            return;
+        }
+        /* fall through */
+    case S_WGET:
+        if (!suiteOk) {
+            suiteThen = 0;
+            AddLog("whdsync could not be put on the Pi. Does the Pi reach the internet, and may it");
+            AddLog("write in that folder? The lines above are what it said.");
+            SetStatus("whdsync could not be put on the Pi. The Output page says why.");
+            return;
+        }
+        if (BuildInfo(cmd, sizeof cmd, "--tidy-install", why, sizeof why) && StartSuite(S_TIDY, cmd)) return;
+        /* fall through */
+    case S_TIDY:                             /* (an older version doesn't know how: never mind) */
+        SuiteIsThere();
+        return;
+    case S_NEW:
+        if (rc != 0 && rc != 2) { SetStatus("The new version was not installed. The Output page says why."); return; }
+        if (NewProgram(FALSE)) {
+            if (V(cyUpdates) != 1 && restartNow) {
+                restartNow = wantQuit = FALSE;
+                if (Ask("_Start it now|_Later", "The new version is installed, on the Pi and here.\n\n"
+                                                "Close this window, and start the new one?") == 1) restartNow = wantQuit = TRUE;
+            }
+        } else SetStatus("The new version is installed on the Pi.");
+        return;
+    }
+}
+
 /* ================================================================== */
 /* What is in the window                                               */
 /* ================================================================== */
@@ -5947,9 +6596,20 @@ static const char *const helpText[] = {
     "A name too long for the drive is made shorter before the",
     "dot: .info and .lha stay.",
     "",
-    "\1Long names",
+    "\1The filesystem of your games drive",
+    "Set-up page, \"Amiga filesystem\":",
+    "PFS/SFS       Names up to 106 characters.",
+    "FFS           Names are cut to 30 characters, so that the",
+    "              games still work.",
+    "It is used when a collection is built: press Start after",
+    "changing it. In brackets behind it, and on the Copy page:",
+    "what the drive in \"Copy into\" has. If the two don't go",
+    "together, this window says so, and offers to change it.",
+    "",
+    "\1Long names on a PFS drive",
+    "SFS takes long names as it is: nothing to do.",
     "Some games have file names of more than 31 characters. A",
-    "PFS3 drive has to be told once to allow them, or copying",
+    "PFS drive has to be told once to allow them, or copying",
     "them could corrupt it. This window checks that before it",
     "copies, and offers to do it. For that it needs setfnsize",
     "in C:. It is on Aminet (www.aminet.net), in",
@@ -5975,6 +6635,16 @@ static const char *const helpText[] = {
     "Save this output      Writes the Output page to a file, to",
     "                      send when asking for help.",
     "",
+    "\1whdsync on the Pi, and new versions",
+    "When there is no whdsync in the scripts folder on the Pi,",
+    "this window downloads it from GitHub and puts it there.",
+    "Once a day it looks on GitHub for a newer version, and",
+    "offers to install it: the scripts on the Pi, and this",
+    "program. Settings, downloads and games are not touched.",
+    "Set-up page, \"New versions\": ask first, install them by",
+    "themselves, or don't look. Tools, \"Look for a new",
+    "version\", looks now.",
+    "",
     "\1The Pi's drive",
     "The settings and the finished games are on the Pi's drive,",
     "which has to be mounted on this Amiga. \"Mount Pi\" does it,",
@@ -5983,7 +6653,9 @@ static const char *const helpText[] = {
     "Pi drive       Its name on this Amiga: PI0:",
     "Pi folder      Your folder on the Pi: /home/pi. If it is",
     "               another, give the full path, from the /",
-    "Scripts folder whdsync, in the Pi folder; or a full path.",
+    "Scripts folder whdsync/scripts, in the Pi folder; or a",
+    "               full path, from the /",
+    "From here      PI0:whdsync, and PI0:whdsync/build",
     "",
     "\1Restarting the Pi",
     "Do not restart or switch off the Pi while this Amiga uses",
@@ -6040,7 +6712,7 @@ static const struct Tool tools[] = {
     { "What failed", "--show-failed", "Archives that would not unpack, and games with no\nartwork. (--show-failed)" },
     { "Try those again", "--retry-failed", "Puts the archives that were set aside back in the\nqueue. Press Start afterwards. (--retry-failed)" },
     { "Where the space went", "--why-space", "What is taking up room on the Pi's drive. (--why-space)" },
-    { "Is there a new release?", "--check-update", "Asks GitHub for the newest version number. Downloads\nnothing. (--check-update)" },
+    { "Look for a new version", "--check-update", "Asks GitHub for the newest version of whdsync, and offers\nto install it, on the Pi and here. (--check-update,\n--update-suite)" },
     { "Test notification", "--test-notify", "Sends a test message to the ntfy topic or e-mail\naddress on the System page. (--test-notify)" },
     { "Clear a stale lock", "--unlock-stale", "For when a run says another one is going on and there\nis none. A lock still in use is left alone.\n(--unlock-stale)" },
     { NULL, NULL, NULL } };
@@ -6176,8 +6848,8 @@ static void ShowConfNote(void)
 {
     txConf->label = confFound
         ? "Settings: found retroplay.conf in the whdsync folder."
-        : !NameThere(fConf) ? "Settings: the Pi's drive is not mounted, so the usual values are shown."
-        : "Settings: no retroplay.conf in the whdsync folder yet; the usual values are shown.";
+        : !NameThere(fConf) ? "The Pi's drive is not mounted: the usual values are shown."
+        : "No retroplay.conf there yet: the usual values are shown.";
     Redraw(txConf);
 }
 
@@ -6196,13 +6868,14 @@ static void BuildUI(void)
     AddNote(PB(P_BUILD), 2, "Start downloads what is new, then builds with your settings. "
                             "For anything else, tick Advanced.");
     /* ---- Build and Copy share the lines about copying ---- */
-    AddNote(PB(P_COPY), 2, "After a build, the new games can be copied from the Pi to a drawer on this Amiga. "
-                           "\"Copy now\" does it at any time.");
+    AddNote(PB(P_COPY), 1, "From the Pi to this Amiga: after a build, or with \"Copy now\".");
     chkCopyAfter = Add(W_CHECK, PB(P_BUILD) | PB(P_COPY), "Copy after a build",
         "After a build that worked, copy the games to the\ndrawer below.");
     chkCopyAfter->val = prefCopyAfter;
     strCopyDest = AddStr(PB(P_BUILD) | PB(P_COPY), "Copy into", prefCopyDest, PATH_SIZE - 1, WF_DRAWER,
         "Your games drive or drawer on this Amiga. WHDLoad/,\nHD_Loaders/ and JST/ are made inside it.");
+    AddNote(PB(P_COPY), 1, destNote);
+    txDest = &wid[nwid - 1];
     cyCopyMode = AddChoice(PB(P_BUILD) | PB(P_COPY), "Copy", copyModeEntries, prefCopyMode,
         "Latest: just what the last run made. Full copy: every file\nthis Amiga has no copy of, or an older one. Update: only\nfor the games and demos that are on this Amiga already.");
     cyRemoved = AddChoice(PB(P_COPY), "Files no longer used", removedEntries, prefRemoved,
@@ -6252,14 +6925,11 @@ static void BuildUI(void)
     txRunCmd = AddPreview(PB(P_RUN), taskCmd, 0);           /* the same text, once more */
 
     /* ---- the settings pages ---- */
-    AddSettings(PG_COLL);
-    cyFsSetting = SettingFor("FILESYSTEM")->obj;
     AddSettings(PG_ART);
     AddSettings(PG_DL);
     pnServer = Add(W_PANEL, PB(P_SERVER), "", "What the download server said when it was last asked.\nPress \"Check server\" below to ask it now.");
     pnServer->rows = 6;
     AddSettings(PG_SRV);
-    AddSettings(PG_SYS);
 
     /* ---- Tools ---- */
     AddNote(PB(P_TOOLS), 2, "Reports and small jobs. The answer appears on the Output page. "
@@ -6267,7 +6937,7 @@ static void BuildUI(void)
     AddButton(PB(P_TOOLS), 2, "Mount Pi", ID_MOUNT, mountHelp);
     for (i = 0; tools[i].label; i++) AddButton(PB(P_TOOLS), 2, tools[i].label, ID_TOOL + i, tools[i].help);
     AddButton(PB(P_TOOLS), 2, "Check name length", ID_NAMES,
-        "Does the drive in \"Copy into\" take long names? If not,\noffers to change that. For PFS3 drives. (setfnsize)");
+        "Does the drive in \"Copy into\" take long names? If not,\noffers to change that. Only a PFS drive needs it: SFS\ntakes long names as it is. (setfnsize)");
     AddButton(PB(P_TOOLS), 2, "Save this output", ID_LOG,
         "Writes the Output page to " N_OUTPUT "\nin this program's folder - useful when asking for help.");
 
@@ -6277,23 +6947,30 @@ static void BuildUI(void)
         "Choose the resolution, and show whdsync on a screen of\nits own.");
 
     /* ---- Set-up ---- */
-    AddNote(PB(P_SETUP), 2, "How this Amiga reaches the Pi. The first two lines are its drive here, "
-                            "and the folder on the Pi.");
+    AddNote(PB(P_SETUP), 1, "How this Amiga reaches the Pi, and what its own drive is.");
     strDrive = AddStr(PB(P_SETUP), "Pi drive", prefDrive, sizeof prefDrive - 1, 0,
         "The name of the Pi's drive on this Amiga. With the A314\nsoftware it is PI0: unless you chose another.");
     strPiHome = AddStr(PB(P_SETUP), "Pi folder", prefPiHome, PATH_SIZE - 1, 0,
         "The full path of your folder on the Pi, starting with /\nUsually /home/pi - with another user name /home/name");
     strPiScripts = AddStr(PB(P_SETUP), "Scripts folder", prefPiScripts, PATH_SIZE - 1, 0,
-        "The folder that holds start.sh and the rest. A name such\nas whdsync is inside the Pi folder. Anywhere else: the\nfull path, starting with /");
+        "The folder that holds start.sh and the rest. Usually\nwhdsync/scripts, inside the Pi folder. Anywhere else: the\nfull path, starting with /");
     strPiCmd = AddStr(PB(P_SETUP), "Pi command", prefPiCmd, sizeof prefPiCmd - 1, 0,
         "What you type in a Shell to run a program on the Pi.\nWith the A314 software this is: pi");
     strBase = AddStr(PB(P_SETUP), "whdsync folder, from here", prefBase, PATH_SIZE - 1, WF_DRAWER,
         "The whdsync folder as this Amiga sees it, for example\nPI0:whdsync. PROGDIR: means the drawer this program is in.");
     strBuild = AddStr(PB(P_SETUP), "Build folder, from here", prefBuild, PATH_SIZE - 1, WF_DRAWER,
-        "The build folder as this Amiga sees it. Leave empty for\nbuild/ inside the whdsync folder.");
+        "The build folder as this Amiga sees it. Usually\nPI0:whdsync/build. Empty: build/ in the whdsync folder.");
+    /* (these two are on a page of their own as well) */
+    AddSettings(PG_COLL);
+    cyFsSetting = SettingFor("FILESYSTEM")->obj;
+    cyFsSetting->pages |= PB(P_SETUP);
+    RefreshDest();
+    AddSettings(PG_SYS);
+    cyUpdates = SettingFor("UPDATE_CHECK")->obj;
+    cyUpdates->pages |= PB(P_SETUP);
     cyShow = AddChoice(PB(P_SETUP), "Show whdsync in", showEntries, prefShow < 0 ? SH_WINDOW : prefShow,
         "Where whdsync shows itself. Also in the menu: hold the\nright mouse button, and look at the top of the screen.");
-    AddNote(PB(P_SETUP), 2, "");
+    AddNote(PB(P_SETUP), 1, "");
     txConf = &wid[nwid - 1];
     ShowConfNote();
     AddButton(PB(P_SETUP), 3, "Mount Pi", ID_MOUNT, mountHelp);
@@ -6390,16 +7067,18 @@ static void OnChange(struct Widget *w)
     if ((w->pages & (PB(P_COLL) | PB(P_ART) | PB(P_DL) | PB(P_SERVER) | PB(P_SYS))) && runState == 0)
         SetStatus(AnySettingChanged() ? "Changed. Press \"Save settings\" to keep it." : "Ready");
     if (w == cyShow) wantShow = D_WINDOW + (int)V(w);
-    if (w == cyFsSetting && V(w) == 0) NamesReady(0);
+    if (w == strCopyDest) RefreshDest();
+    if (w == cyFsSetting) { RefreshDest(); NamesReady(0); }
 }
 
 static void DoAction(int id)
 {
     if (id != ID_STOP) CheckBase();
     if ((id == ID_START || id == ID_COPY) && runState == 0 && !goingOn && V(chkClear)) ClearLog();
-    if (runState == 0 && (id == ID_START || id == ID_COPY || id == ID_STATUS || id == ID_SERVER || id >= ID_TOOL)
+    if (runState == 0 && (id == ID_START || id == ID_COPY || id == ID_STATUS || id == ID_SERVER || id == ID_RELEASE || id >= ID_TOOL)
         && !DriveReady(id)) return;
     if ((id == ID_START || id == ID_COPY) && runState == 0 && !NamesReady(id)) return;
+    if (runState == 0) runFor = (id == ID_START || id == ID_STATUS || id == ID_SERVER || id >= ID_TOOL) ? id : 0;
     switch (id) {
     case ID_ADVANCED:
         advanced = advanced ? FALSE : TRUE;
@@ -6419,13 +7098,15 @@ static void DoAction(int id)
     case ID_SAVE:   DoSave(); break;
     case ID_LOG:    SaveLog(); break;
     case ID_MOUNT:  StartMount(0); break;
+    case ID_RELEASE: if (runState == 0) LookForNew(TRUE); break;
     case ID_CLEAR:  ClearLog(); break;
     case ID_HIDE:   wantShow = D_HIDE; break;
     case ID_BIG:    wantShow = D_BIG; break;
     case ID_MODE:   wantShow = D_MODE; break;
     case ID_NAMES:  if (runState == 0) CheckNames(); break;
     default:
-        if (id >= ID_TOOL && runState == 0)
+        if (id >= ID_TOOL && runState == 0 && !strcmp(tools[id - ID_TOOL].option, "--check-update")) LookForNew(FALSE);
+        else if (id >= ID_TOOL && runState == 0)
             DoInfo(tools[id - ID_TOOL].option, id == ID_TOOL + 1 ? RUN_SERVER : RUN_INFO);
     }
 }
@@ -7424,12 +8105,15 @@ static int Run(void)
     UpdateMenus();
     /* The drive is not there yet: Status, which offers to mount it first */
     if (away) DoAction(ID_STATUS);
+    if (lookDue && runState == 0) FirstLook();
     for (;;) {
         HandleEvents(TRUE);
         if (RunOver()) FinishRun();
+        if (lookDue && runState == 0 && !wantQuit) FirstLook();
         if (wantQuit) {
             wantQuit = FALSE;
             if (ConfirmQuit()) break;
+            restartNow = FALSE;
         }
     }
     if (!piDeaf) SavePrefs();
@@ -7464,6 +8148,7 @@ int main(int argc, char **argv)
         if (AslBase) CloseLibrary(AslBase);
         if (IconBase) CloseLibrary(IconBase);
         if (WorkbenchBase) CloseLibrary(WorkbenchBase);
+        StartAgain();
         if (ownDir) { CurrentDir(oldDir); UnLock(ownDir); }
     }
     if (GfxBase) CloseLibrary((struct Library *)GfxBase);

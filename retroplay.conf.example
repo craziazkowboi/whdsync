@@ -113,10 +113,14 @@ ARTWORK_FETCH_LIMIT=25
 # "no" to run everything at normal priority.
 # NICE="auto"
 
-# Amiga filename limits: pfs (107 characters) or ffs (30 characters).
-# For PFS, run  setfnsize <drive:> 107  on the Amiga first (the window on the
-# Amiga checks this and offers to do it). setfnsize is on Aminet, in
-# disk/misc/PFS3_53.lha: copy only setfnsize to C:, not the other tools.
+# Amiga filename limits: pfs for a PFS or an SFS drive (106 characters), or ffs
+# (30 characters).
+# A PFS drive has to be told once to allow long names, with
+# setfnsize <drive:> 107  on the Amiga (the window on the Amiga does it for
+# you). setfnsize is in https://aminet.net/disk/misc/PFS3_53.lha: copy only
+# setfnsize to C:, not the other tools.
+# An SFS drive needs nothing. "sfs" is the same as "pfs", without the reminder
+# about setfnsize at the end of each run.
 FILESYSTEM="pfs"
 
 # Run detox to clean up filenames before sorting (yes/no).
@@ -187,9 +191,12 @@ STATE_BACKUP_MAX_MB=50
 # Do it by hand at any time with ./setup.sh --tools
 AUTO_INSTALL="auto"
 
-# Say when a newer release exists. This only ever READS a version number
-# from GitHub over HTTPS: it never downloads an archive and never runs
-# anything - it prints the address and the commands, and you decide.
+# A newer version of whdsync on GitHub:
+#   yes    look once a day, and say so. Nothing is downloaded until you ask for
+#          it, with ./start.sh --update-suite or in the window on the Amiga.
+#   auto   install it by itself: after a run, or when the window on the Amiga
+#          opens. The previous version is kept (./start.sh --previous-version).
+#   no     don't look.
 UPDATE_CHECK="yes"
 UPDATE_CHECK_INTERVAL_HOURS=24
 

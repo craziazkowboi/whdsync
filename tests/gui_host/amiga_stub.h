@@ -57,7 +57,11 @@ struct DosLibrary { struct Library dl_lib; APTR dl_Root; };
 struct RootNode { BPTR rn_TaskArray; BPTR rn_Info; };
 struct DosInfo { BPTR di_McName; BPTR di_DevInfo; };
 struct DeviceList { BPTR dl_Next; LONG dl_Type; struct MsgPort *dl_Task; BPTR dl_Name; };
+#define DLT_DEVICE 0
 #define DLT_DIRECTORY 1
+struct DeviceNode { BPTR dn_Next; LONG dn_Type; struct MsgPort *dn_Task; BPTR dn_Name; BPTR dn_Startup; };
+struct FileSysStartupMsg { ULONG fssm_Unit; BPTR fssm_Device, fssm_Environ; ULONG fssm_Flags; };
+#define DE_DOSTYPE 16
 #define DLT_VOLUME 2
 #define DOSTRUE (-1L)
 #define DOSFALSE 0L
@@ -192,7 +196,7 @@ struct WBStartup { struct Message sm_Message; struct MsgPort *sm_Process; BPTR s
 
 extern struct DosLibrary *DOSBase;
 struct Library *OpenLibrary(STRPTR, ULONG); void CloseLibrary(struct Library *);
-APTR AllocMem(ULONG, ULONG); void FreeMem(APTR, ULONG); BYTE AllocSignal(LONG); void FreeSignal(LONG);
+APTR AllocMem(ULONG, ULONG); ULONG TypeOfMem(APTR); void FreeMem(APTR, ULONG); BYTE AllocSignal(LONG); void FreeSignal(LONG);
 struct Task *FindTask(STRPTR); void Forbid(void); void Permit(void); void Signal(struct Task *, ULONG); ULONG Wait(ULONG);
 void PutMsg(struct MsgPort *, struct Message *); struct Message *GetMsg(struct MsgPort *); void ReplyMsg(struct Message *); struct Message *WaitPort(struct MsgPort *);
 BYTE OpenDevice(STRPTR, ULONG, struct IORequest *, ULONG); void CloseDevice(struct IORequest *);

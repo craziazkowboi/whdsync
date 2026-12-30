@@ -205,7 +205,7 @@ for v in --aga --ecs --rtg --aga-laced --ecs-laced "--set CD32" "--set art" --cu
   tt "0" "merge.sh $v" ./merge.sh $v -d x1 --art Covers,Screens,Titles
 done
 tt "0" "merge.sh --a314 --only-missing --debug" ./merge.sh --aga --a314 --only-missing --debug -d x1
-for o in "" --ffs --pfs --skipchk --no-detox --skip-variant-sort --custom "--ffs --skipchk --skip-variant-sort"; do
+for o in "" --ffs --pfs --sfs --skipchk --no-detox --skip-variant-sort --custom "--ffs --skipchk --skip-variant-sort"; do
   # shellcheck disable=SC2086
   tt "0" "sort.sh $o" ./sort.sh -d x1 $o
 done
@@ -213,6 +213,9 @@ tt "0|2" "update.sh" ./update.sh
 tt "0|2|3" "update.sh --dry-run" ./update.sh --dry-run
 tt "0" "update.sh --check" ./update.sh --check
 tt "0" "start.sh --check-server" ./start.sh --check-server
+tt "0|3" "start.sh --check-update" ./start.sh --check-update
+tt "0" "start.sh --tidy-install" ./start.sh --tidy-install
+tt "2" "start.sh --previous-version" ./start.sh --previous-version
 tt "0|1" "doctor.sh --offline" ./doctor.sh --offline
 tt "0|1" "start.sh --doctor --offline" ./start.sh --doctor --offline
 if command -v python3 >/dev/null 2>&1; then     # as the window on the Amiga starts them
