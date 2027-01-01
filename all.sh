@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# retroplay-suite: 2026.12.31.1   (every script in the set must carry the same stamp)
+# retroplay-suite: 2027.01.01.1   (every script in the set must carry the same stamp)
 # Started as "sh all.sh"? On a Mac that is bash; on Linux it is a smaller shell
 # that stops with "Syntax error". Either way, carry on in bash. (Plain sh only up to here.)
 case "${BASH_VERSION:-}:${SHELLOPTS:-}" in :*|*posix*) [ -n "${RP_IN_BASH:-}" ] || { RP_IN_BASH=1; export RP_IN_BASH; exec bash "$0" ${1+"$@"}; } ;; esac; unset RP_IN_BASH
@@ -10,7 +10,7 @@ RP_INVOKED_FROM="${RP_INVOKED_FROM:-$PWD}"; export RP_INVOKED_FROM
 # Purpose: The engine: update, extract, artwork, sort, install - for every variant.
 #   Options: --aga --ecs --rtg --aga-laced --ecs-laced --set NAME --variants LIST
 #            --clean --rebuild --force --skip-update --dry-run/--plan --cron
-#            --dest DIR --art LIST --demo-art LIST --ffs/--pfs/--sfs --detox/--no-detox
+#            --dest DIR --art LIST --demo-art LIST --ffs/--pfs/--sfs/--lnfs --detox/--no-detox
 #            --amiga-names/--no-amiga-names --status --test-notify --debug --help
 # Run 'all.sh --help' for the authoritative, current list.
 #
@@ -210,7 +210,7 @@ What to do:
 Overrides for retroplay.conf settings:
   --other-artwork DIR   Artwork of your own, for this run (ARTWORK_OTHER_DIR)
   --other-artwork-use primary|fallback|no   Try it first, last, or not at all
-  --art ORDER  --demo-art ORDER  --ffs | --pfs | --sfs  --no-detox | --detox
+  --art ORDER  --demo-art ORDER  --ffs | --pfs | --sfs | --lnfs  --no-detox | --detox
   --amiga-names | --no-amiga-names
   --jobs N              How many things to do at once (overrides JOBS)
   --quiet               Errors and the final result only (good for cron)
@@ -275,6 +275,7 @@ while [ $# -gt 0 ]; do
         --ffs)       FS_OVERRIDE=ffs; shift ;;
         --pfs)       FS_OVERRIDE=pfs; shift ;;
         --sfs)       FS_OVERRIDE=sfs; shift ;;
+        --lnfs)      FS_OVERRIDE=lnfs; shift ;;
         --no-detox)  DETOX_OVERRIDE=no; shift ;;
         --detox)     DETOX_OVERRIDE=yes; shift ;;
         --no-amiga-names) AMIGA_NAMES_OVERRIDE=no; shift ;;

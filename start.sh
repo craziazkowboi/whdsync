@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# retroplay-suite: 2026.12.31.1   (every script in the set must carry the same stamp)
+# retroplay-suite: 2027.01.01.1   (every script in the set must carry the same stamp)
 # Started as "sh all.sh"? On a Mac that is bash; on Linux it is a smaller shell
 # that stops with "Syntax error". Either way, carry on in bash. (Plain sh only up to here.)
 case "${BASH_VERSION:-}:${SHELLOPTS:-}" in :*|*posix*) [ -n "${RP_IN_BASH:-}" ] || { RP_IN_BASH=1; export RP_IN_BASH; exec bash "$0" ${1+"$@"}; } ;; esac; unset RP_IN_BASH
@@ -97,7 +97,9 @@ show_usage_and_exit() {
   echo "Choosing what to build"
   echo "  --aga --ecs --rtg --aga-laced --ecs-laced --set NAME"
   echo "  --dest PATH           Build somewhere other than the configured folder."
-  echo "  --ffs --pfs --sfs     Amiga filename limits (PFS/SFS, 106 characters, is the default)."
+  echo "  --pfs --sfs --lnfs    Long filenames, 106 characters: PFS, SFS, and FFS with long"
+  echo "                        filenames (the default)."
+  echo "  --ffs                 The original FFS: 30 characters."
   echo "  --no-amiga-names      Skip the Amiga-safe names clean-up at the end of this run"
   echo "                        (on by default; AMIGA_NAMES in retroplay.conf)."
   echo
@@ -502,7 +504,7 @@ while [ $# -gt 0 ]; do
       SORT_OPT="--ffs"
       shift
       ;;
-    --pfs|--sfs)
+    --pfs|--sfs|--lnfs)
       SORT_OPT="$1"
       shift
       ;;

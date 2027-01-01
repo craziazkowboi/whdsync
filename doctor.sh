@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# retroplay-suite: 2026.12.31.1   (every script in the set must carry the same stamp)
+# retroplay-suite: 2027.01.01.1   (every script in the set must carry the same stamp)
 # Started as "sh all.sh"? On a Mac that is bash; on Linux it is a smaller shell
 # that stops with "Syntax error". Either way, carry on in bash. (Plain sh only up to here.)
 case "${BASH_VERSION:-}:${SHELLOPTS:-}" in :*|*posix*) [ -n "${RP_IN_BASH:-}" ] || { RP_IN_BASH=1; export RP_IN_BASH; exec bash "$0" ${1+"$@"}; } ;; esac; unset RP_IN_BASH
@@ -470,8 +470,9 @@ case "$RP_FILESYSTEM" in
         echo "  Reminder: PFS partitions must allow long filenames, or long archive names can"
         echo "  corrupt the partition. On the Amiga:  setfnsize <drive:> 107"
         echo "  (setfnsize is in https://aminet.net/disk/misc/PFS3_53.lha - copy only that to C:)"
-        echo "  An SFS partition needs none of this." ;;
+        echo "  An SFS partition, or FFS with long filenames (LNFS), needs none of this." ;;
     sfs) echo "  SFS takes long filenames as it is: nothing to do." ;;
+    lnfs) echo "  FFS with long filenames (LNFS) takes them as it is: nothing to do." ;;
     *)   echo "  FFS keeps 30 characters of a filename; the names are made to fit." ;;
 esac
 

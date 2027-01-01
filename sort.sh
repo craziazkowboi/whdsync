@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# retroplay-suite: 2026.12.31.1   (every script in the set must carry the same stamp)
+# retroplay-suite: 2027.01.01.1   (every script in the set must carry the same stamp)
 # Started as "sh all.sh"? On a Mac that is bash; on Linux it is a smaller shell
 # that stops with "Syntax error". Either way, carry on in bash. (Plain sh only up to here.)
 case "${BASH_VERSION:-}:${SHELLOPTS:-}" in :*|*posix*) [ -n "${RP_IN_BASH:-}" ] || { RP_IN_BASH=1; export RP_IN_BASH; exec bash "$0" ${1+"$@"}; } ;; esac; unset RP_IN_BASH
@@ -9,7 +9,7 @@ RP_INVOKED_FROM="${RP_INVOKED_FROM:-$PWD}"; export RP_INVOKED_FROM
 RP_ORIG_ARGS="$*"      # remembered for the lock record and the logs
 #
 # Purpose: Sorts games by variant and language, and makes filenames Amiga-safe.
-#   Options: -d/--dest DIR --ffs --pfs|--sfs --skipchk --skip-variant-sort
+#   Options: -d/--dest DIR --ffs --pfs|--sfs|--lnfs --skipchk --skip-variant-sort
 #            --detox/--no-detox --custom --help
 # Run 'sort.sh --help' for the authoritative, current list.
 #
@@ -142,9 +142,10 @@ trap cleanup_sort EXIT
 BAR_WIDTH=50
 processed=0
 total_count=0
-FS_TYPE="PFS/SFS"
-FFS_LIMIT=30
-PFS_LIMIT=106           # "setfnsize 107" allows 106: it counts one more
+FS_TYPE="PFS/SFS/FFS long filenames"
+FFS_LIMIT=30                # the original FFS: DOS\0 to DOS\5
+PFS_LIMIT=106           # "setfnsize 107" allows 106: it counts one more.
+                        # (SFS and LNFS, the long-name FFS, DOS\7, allow 107)
 MAX_FILENAME_LEN=$PFS_LIMIT
 RUN_COMPLIANCE_CHECK=true
 # One stage of an all.sh pipeline: the parent owns the heading and summary.
@@ -160,8 +161,9 @@ print_sort_help() {
     echo ""
     echo "Options:"
     echo "  -d, --dest [path]  Set custom destination directory (default: ./retro)"
-    echo "  --ffs              Use FFS filesystem limits ($FFS_LIMIT character filenames)"
-    echo "  --pfs, --sfs       Use PFS/SFS filesystem limits ($PFS_LIMIT character filenames) [default]"
+    echo "  --ffs              Use the limits of the original FFS ($FFS_LIMIT character filenames)"
+    echo "  --pfs, --sfs, --lnfs  Use the limits of PFS, SFS and FFS with long filenames"
+    echo "                     ($PFS_LIMIT character filenames) [default]"
     echo "  --skipchk          Skip the Amiga filesystem compliance check entirely"
     echo "  --no-detox         Do not run detox, even if it's installed"
     echo "  --skip-variant-sort  Skip moving games into CD32/AGA/NTSC/MT32/CDTV and"
@@ -206,12 +208,12 @@ while [ $# -gt 0 ]; do
             shift
             ;;
         --ffs)
-            FS_TYPE="FFS"
+            FS_TYPE="original FFS"
             MAX_FILENAME_LEN=$FFS_LIMIT
             shift
             ;;
-        --pfs|--sfs)
-            FS_TYPE="PFS/SFS"
+        --pfs|--sfs|--lnfs)
+            FS_TYPE="PFS/SFS/FFS long filenames"
             MAX_FILENAME_LEN=$PFS_LIMIT
             shift
             ;;
@@ -244,7 +246,7 @@ while [ $# -gt 0 ]; do
             # --quiet / --verbose / --color are understood by every script in
             # the suite; lib.sh handles them so they behave the same way here
             # as they do in start.sh.
-            rp_common_opt "$1" "${2-}"; _co=$?
+            _co=0; rp_common_opt "$1" "${2-}" || _co=$?   # (set -e is on)
             case "$_co" in
                 0) shift; continue ;;
                 2) shift 2; continue ;;

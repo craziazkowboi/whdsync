@@ -113,14 +113,16 @@ ARTWORK_FETCH_LIMIT=25
 # "no" to run everything at normal priority.
 # NICE="auto"
 
-# Amiga filename limits: pfs for a PFS or an SFS drive (106 characters), or ffs
-# (30 characters).
-# A PFS drive has to be told once to allow long names, with
+# Amiga filename limits. What does the drive for your games have?
+#   pfs    PFS, SFS, or FFS with long filenames: names of up to 106 characters
+#   sfs    the same, without the reminder about setfnsize after each run
+#   lnfs   the same as sfs: FFS with long filenames (LNFS, DOS\6 and DOS\7)
+#   ffs    the original FFS (DOS\0 to DOS\5, International and Directory Cache
+#          too): names of 30 characters
+# Only a PFS drive has to be told once to allow long names, with
 # setfnsize <drive:> 107  on the Amiga (the window on the Amiga does it for
 # you). setfnsize is in https://aminet.net/disk/misc/PFS3_53.lha: copy only
 # setfnsize to C:, not the other tools.
-# An SFS drive needs nothing. "sfs" is the same as "pfs", without the reminder
-# about setfnsize at the end of each run.
 FILESYSTEM="pfs"
 
 # Run detox to clean up filenames before sorting (yes/no).

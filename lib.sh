@@ -346,9 +346,10 @@ rp_finish_config() {
     esac
     RP_FILESYSTEM="$(printf '%s' "$RP_FILESYSTEM" | tr '[:upper:]' '[:lower:]')"
     case "$RP_FILESYSTEM" in
-        ffs|pfs|sfs) ;;
-        pfs/sfs) RP_FILESYSTEM="pfs" ;;
-        *) RP_CONFIG_WARNINGS="${RP_CONFIG_WARNINGS}FILESYSTEM must be pfs, sfs or ffs - using pfs
+        ffs|pfs|sfs|lnfs) ;;
+        ffs-long|long-ffs|ffs_long) RP_FILESYSTEM="lnfs" ;;
+        pfs/sfs|pfs/sfs/ffs) RP_FILESYSTEM="pfs" ;;
+        *) RP_CONFIG_WARNINGS="${RP_CONFIG_WARNINGS}FILESYSTEM must be pfs, sfs, lnfs or ffs - using pfs
 "; RP_FILESYSTEM="pfs" ;;
     esac
     RP_USE_DETOX="$(rp_yesno "$RP_USE_DETOX")"
@@ -560,7 +561,7 @@ rp_config_fingerprint() {
     done
     printf '%s|%s|%s|%s|%s|%s' \
         "${RP_VARIANTS:-}" "${RP_ART_ORDER:-}" "${RP_ART_ORDER_RTG:-}" \
-        "${RP_DEMO_ART_ORDER:-}" "$(printf '%s' "${RP_FILESYSTEM:-}" | sed 's/^sfs$/pfs/')" "$excl" \
+        "${RP_DEMO_ART_ORDER:-}" "$(printf '%s' "${RP_FILESYSTEM:-}" | sed -e 's/^sfs$/pfs/' -e 's/^lnfs$/pfs/')" "$excl" \
         | cksum | awk '{print $1}'
 }
 
@@ -1122,8 +1123,8 @@ rp_layout_problems() {
 # can do real damage - e.g. an older extract.sh recreating
 # Users/<you>/Downloads/Amiga/... inside retro_* - so the set is checked as
 # a whole. Prints each script whose stamp doesn't match this lib.sh.
-RP_SUITE_VERSION="2026.12.31.1"
-RP_RELEASE="0.9.10"                # the release these scripts belong to
+RP_SUITE_VERSION="2027.01.01.1"
+RP_RELEASE="0.9.11"                # the release these scripts belong to
 RP_SUITE_FILES="all.sh start.sh extract.sh merge.sh sort.sh update.sh quick.sh aga.sh ecs.sh rtg.sh doctor.sh install_cron.sh uninstall_deps.sh setup.sh artwork_sync.sh artwork_fetch.sh"
 
 rp_suite_mismatches() {
@@ -3053,8 +3054,8 @@ rp_remote_size() {
 # rp_file_size <file>
 rp_file_size() { [ -f "$1" ] && wc -c < "$1" 2>/dev/null | tr -d ' '; }
 
-# Printed at the end of a run when the collection is built for PFS (not SFS,
-# which takes long names as it is). Amiga
+# Printed at the end of a run when the collection is built for PFS (not for SFS
+# or FFS with long filenames, LNFS, which take long names as they are). Amiga
 # PFS partitions default to 31-character filenames; WHDLoad names are longer,
 # and copying them onto a partition that hasn't been told to allow 107
 # characters can CORRUPT it.
@@ -3063,7 +3064,7 @@ rp_pfs_reminder() {
     # A partition can be corrupted by getting this wrong, so --quiet shortens
     # the warning rather than removing it.
     if rp_quiet; then
-        printf '%sPFS: run "setfnsize <drive:> 107" on the Amiga before copying this collection. (SFS: not needed)%s\n' \
+        printf '%sPFS: run "setfnsize <drive:> 107" on the Amiga before copying this collection. (SFS, and FFS with long filenames: not needed)%s\n' \
             "$RP_C_WARN" "$RP_C_OFF" >&2
         return 0
     fi
@@ -3071,8 +3072,9 @@ rp_pfs_reminder() {
     echo "============================================================"
     echo " IMPORTANT - before copying this collection to your Amiga"
     echo "============================================================"
-    echo " These files are named for PFS and SFS, which allow long names."
-    echo " SFS: nothing to do. An SFS partition takes them as it is."
+    echo " These files have long names, for PFS, SFS, and FFS with long"
+    echo " filenames (LNFS, DOS\\7)."
+    echo " SFS and long-name FFS: nothing to do."
     echo " PFS: the partition must be told to allow them first:"
     echo
     echo "     setfnsize <drive:> 107"
@@ -3085,8 +3087,8 @@ rp_pfs_reminder() {
     echo
     echo " Copying long filenames onto a PFS partition that still has the"
     echo " 31-character default CAN CORRUPT THAT PARTITION."
-    echo " (In retroplay.conf, FILESYSTEM=\"sfs\" leaves this message out, and"
-    echo "  FILESYSTEM=\"ffs\" keeps names to the 30 characters of FFS.)"
+    echo " (In retroplay.conf, FILESYSTEM=\"sfs\" or \"lnfs\" leaves this message"
+    echo "  out, and \"ffs\" keeps names to the 30 characters of the original FFS.)"
     echo "============================================================"
     printf '%s\n' "$RP_C_OFF"
     return 0

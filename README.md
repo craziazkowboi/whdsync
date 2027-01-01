@@ -16,7 +16,7 @@ downloads/            →  extract  →  artwork  →  sort  →  build/retro_ag
 - **On a Mac or a Linux computer** (a Raspberry Pi, a Pi Zero 2 W included), you run it from a terminal, and copy the finished collection to your Amiga.
 - **Safe by design.** It never deletes a collection until its replacement is ready, never overwrites artwork you changed yourself, and stops rather than guessing.
 - **Looks after itself.** A tool that is missing is installed before a run needs it, and a run nobody is watching never stops to wait for an answer.
-- **Tested.** 1044 automated tests plus 260 option checks, run offline on every change. GitHub Actions runs them on Ubuntu and on macOS (bash 3.2), with ShellCheck.
+- **Tested.** 1054 automated tests plus 261 option checks, run offline on every change. GitHub Actions runs them on Ubuntu and on macOS (bash 3.2), with ShellCheck.
 
 ---
 
@@ -154,7 +154,7 @@ pi bash setup.sh --tools
 - An A314 that works: the Pi switched on and connected to the internet, and the A314 software installed on both sides, as its [own instructions](https://github.com/niklasekstrom/a314) say. whdsync does not install the A314 software. A quick test, in a Shell on the Amiga: `pi uname` should answer `Linux`.
 - The A314's `pi` command in `C:`, and for the Pi's drive `L:a314fs` and `DEVS:a314.device`.
 - Workbench 1.3 or later, up to 3.2.x, and a 640 × 200 screen. MUI is not needed. On 1.3 the standard `Run` command has to be in `C:` too.
-- Room for the games: a drive or a drawer to copy them to. PFS, SFS and FFS drives will all do. For a PFS drive, `setfnsize` in `C:` as well ([why](#long-names)); SFS needs nothing.
+- Room for the games: a drive or a drawer to copy them to. PFS, SFS and both kinds of FFS drives will do. For a PFS drive, `setfnsize` in `C:` as well ([why](#long-names)); the others need nothing.
 - Space on the Pi for the downloads and the collections. If the card is small, build one collection instead of all five. (If you know your way around the Pi: **Build on (Pi folder)**, on the **Collections** page of **Advanced**, puts them on a USB drive. The Amiga has to be able to see that folder too, or it can't copy the games.)
 
 ### Setting it up
@@ -170,7 +170,7 @@ pi bash setup.sh --tools
    | Pi command | `pi` | What runs a Pi program from an Amiga Shell |
    | whdsync folder, from here | `PI0:whdsync` | The same folder as the Amiga sees it |
    | Build folder, from here | `PI0:whdsync/build` | Where the finished collections are, as the Amiga sees it |
-   | **Amiga filesystem** | PFS/SFS | **Choose this one:** what the drive for your games uses. PFS/SFS keeps long names, FFS cuts them to 30 characters. Once you have chosen **Copy into**, the window shows what that drive has ([more](#the-filesystem)) |
+   | **Amiga filesystem** | PFS/SFS/FFS - Long Filenames | **Choose this one:** what the drive for your games uses. *PFS/SFS/FFS - Long Filenames* keeps long names; *Original FFS* cuts them to 30 characters. Once you have chosen **Copy into**, the window shows what that drive has ([more](#the-filesystem)) |
    | New versions | Ask me first | What to do when there is a newer whdsync on GitHub |
 
    Then press **Save settings**.
@@ -261,7 +261,7 @@ A file is only copied when the Amiga has no copy or an older one, it is written 
 
 **Icons for the drawers.** The archives have an icon for each game, but not for `WHDLoad` and the drawers whdsync sorts the games into (`Games`, `Demos`, `A` to `Z` and so on), so the Workbench would not show those. The copy gives each of them the icon your Workbench gives a new drawer (on 1.3, a simple built-in one). An icon that is there already, one of your own for instance, is left alone. **Copy now** adds them to a collection you copied before, too.
 
-**Names that are too long for the drive.** An ordinary FFS drive keeps 30 characters of a name, an SFS drive about 100, and a PFS3 drive 31 until [`setfnsize`](#long-names) allows more. The copy finds out how many it is, and shortens a longer name *before* its last dot, so that the ending stays: `AVeryLongGameNameWithoutAnySpaces.info` becomes `AVeryLongGameNameWithou_W6.info`. The two characters at the end keep names that begin alike apart. A game's drawer gets the same short name as its icon, because the Workbench needs the two to match. Shortened names are listed in the same file.
+**Names that are too long for the drive.** An original FFS drive keeps 30 characters of a name, an SFS drive or FFS with long filenames about 100, and a PFS3 drive 31 until [`setfnsize`](#long-names) allows more. The copy finds out how many it is, and shortens a longer name *before* its last dot, so that the ending stays: `AVeryLongGameNameWithoutAnySpaces.info` becomes `AVeryLongGameNameWithou_W6.info`. The two characters at the end keep names that begin alike apart. A game's drawer gets the same short name as its icon, because the Workbench needs the two to match. Shortened names are listed in the same file.
 
 **Folders to copy** says which folders inside `WHDLoad/` come along. Untick **Languages**, **AGA**, **CD32** or **CDTV** on the Build page; the Copy page has **NTSC**, **MT32**, **Games**, **Demos** and **Magazines** as well. AGA games among the languages go the same way as the others. The choice is only about copying: the collection on the Pi stays complete, and what was copied before is not deleted. `HD_Loaders/` and `JST/` are always copied.
 
@@ -269,14 +269,16 @@ A file is only copied when the Amiga has no copy or an older one, it is written 
 
 | Your drive | Choose | What it means |
 |---|---|---|
-| **SFS** | PFS/SFS | Names of up to 106 characters. Nothing else to do |
-| **PFS** (PFS3) | PFS/SFS | The same, but the drive has to be told once to allow long names. The window [does that for you](#long-names) |
-| **FFS** | FFS | Names are cut to 30 characters, so that the games still work |
-| **FFS with long names** (`DOS\6`, `DOS\7`) | PFS/SFS | Nothing else to do |
+| **SFS** | PFS/SFS/FFS - Long Filenames | Names of up to 106 characters. Nothing else to do |
+| **PFS** (PFS3) | PFS/SFS/FFS - Long Filenames | The same, but the drive has to be told once to allow long names. The window [does that for you](#long-names) |
+| **FFS with long filenames**, also called LNFS (`DOS\7`, and `DOS\6`) | PFS/SFS/FFS - Long Filenames | Names of up to 106 characters. Nothing else to do |
+| **Original FFS** (`DOS\1`), also International (`DOS\3`) and Directory Cache (`DOS\5`); and OFS (`DOS\0`, `DOS\2`, `DOS\4`) | Original FFS | Names are cut to 30 characters, so that the games still work |
 
-The window finds out what the drive in **Copy into** has, from the way it is mounted, and shows it: under **Copy into** on the Copy page, and in brackets behind **Amiga filesystem**. If the two don't go together, it says so when you choose the drawer and again before a copy, and offers to change the setting. The names are made during a build, so press **Start** after changing it. A drive whose filesystem it doesn't know is treated like PFS: `setfnsize` is asked.
+An FFS partition gets long filenames when it is formatted with *Long filenames* ticked, or `DOS\7` (`0x444F5307`) in HDToolBox, on AmigaOS 3.1.4 or newer. Formatting erases what is on it, so whdsync never does this: it only looks.
 
-<a id="long-names"></a>**Long names on a PFS drive.** This is only about PFS. SFS takes long names as it is, and is never touched. A PFS3 drive allows names of 31 characters until it is told otherwise, and copying longer ones could corrupt it. So the window runs `setfnsize` for the drive in **Copy into** before the first copy, and when you choose PFS/SFS or another drawer. If the drive isn't set to 107 yet, it offers to run `setfnsize <drive:> 107` for you, and checks afterwards that it worked. Nothing is changed without your yes: it touches none of your files, but PFS3 has no way to make the number smaller again. **Check name length** on the Tools page asks at any time. (107 means names of up to 106 characters: PFS3 counts one more.)
+The window finds out what the drive in **Copy into** has, from the way the drive is mounted and the disk in it was formatted, and shows it with the DOS type: under **Copy into** on the Copy page, and in brackets behind **Amiga filesystem**. If the two don't go together, it says so when you choose the drawer and again before a copy, and offers to change the setting. Before it calls a drive original FFS, it tries a long name there with an empty file, which it removes again. The names are made during a build, so press **Start** after changing it. A drive whose filesystem it doesn't know is treated like PFS: `setfnsize` is asked.
+
+<a id="long-names"></a>**Long names on a PFS drive.** This is only about PFS. SFS and FFS with long filenames take long names as they are, and are never touched. A PFS3 drive allows names of 31 characters until it is told otherwise, and copying longer ones could corrupt it. So the window runs `setfnsize` for the drive in **Copy into** before the first copy, and when you choose long filenames or another drawer. If the drive isn't set to 107 yet, it offers to run `setfnsize <drive:> 107` for you, and checks afterwards that it worked. Nothing is changed without your yes: it touches none of your files, but PFS3 has no way to make the number smaller again. **Check name length** on the Tools page asks at any time. (107 means names of up to 106 characters: PFS3 counts one more.)
 
 If `setfnsize` is not on your Amiga, the window warns you before the copy. It is on [Aminet](https://www.aminet.net), in [disk/misc/PFS3_53.lha](https://aminet.net/disk/misc/PFS3_53.lha). Copy **only** `setfnsize` from it to `C:`; the other tools in there may be out of date and cause problems of their own. It needs Kickstart 2.04 or newer.
 
@@ -597,7 +599,7 @@ or run the script yourself without `--apply`: `python3 amiga_names.py build/retr
 Once a day, a run asks GitHub for the newest version, and says so when there is one:
 
 ```
- A newer release is available: 1.0   (you are running 0.9.10)
+ A newer release is available: 1.0   (you are running 0.9.11)
  What is new:   https://github.com/craziazkowboi/whdsync/blob/main/CHANGELOG.md
  To install it: ./start.sh --update-suite
 ```
@@ -654,7 +656,7 @@ Settings live in `retroplay.conf`, looked for in this order: **the folder you ra
 | `OUTPUT_ROOT` | `.` | Where `build/` goes — point this at a USB SSD |
 | `ART_ORDER` | `Screens,Covers,Titles` | Which artwork iGame shows first |
 | `ART_ORDER_RTG` | `Covers,Screens,Titles` | Overrides the order for RTG (`ART_ORDER_<VARIANT>` works for any variant) |
-| `FILESYSTEM` | `pfs` | The [filesystem of your games drive](#the-filesystem). `pfs` = PFS or SFS, names of up to 106 characters; every run ends with a reminder that a PFS drive (not SFS) needs `setfnsize <drive:> 107` once, which the window on the Amiga [does for you](#long-names). `sfs` = the same without the reminder. `ffs` = names of 30 characters |
+| `FILESYSTEM` | `pfs` | The [filesystem of your games drive](#the-filesystem). `pfs` = long filenames, for PFS, SFS and FFS with long filenames: up to 106 characters; every run ends with a reminder that a PFS drive (not the others) needs `setfnsize <drive:> 107` once, which the window on the Amiga [does for you](#long-names). `sfs` or `lnfs` = the same without the reminder. `ffs` = the original FFS, names of 30 characters |
 | `ARTWORK_SYNC` | `auto` | Artwork is kept up to date as part of a run. `ask` = only when you run `--artwork-sync`; `no` = never |
 | `AMIGA_NAMES` | `yes` | Make file and drawer names Amiga-safe at the end of a run (see [Amiga-safe names](#amiga-safe-names)). `no` turns it off |
 | `AUTO_INSTALL` | `auto` | Install missing tools before a run: `auto` (on a Pi yes, on a Mac no), `yes` or `no`. Never waits for a password when nobody is there |
@@ -790,7 +792,7 @@ Every one of these has an automated test that fails if the protection is removed
 - **Artwork you changed is never overwritten**, and the previous version is kept so an update can be rolled back.
 - **Two runs can't overlap**, and a refused run says which one holds the lock.
 - **Your queue of pending downloads is backed up** every run, and restored if it's ever lost.
-- **Filenames are made Amiga-safe** (PFS/SFS or FFS limits, and no accented letters or `# ? \`) before anything reaches your Amiga.
+- **Filenames are made Amiga-safe** (the limits of your filesystem, and no accented letters or `# ? \`) before anything reaches your Amiga.
 
 ---
 
@@ -829,7 +831,7 @@ Every script takes `-h` / `--help`. Options are case-insensitive where a variant
 | `--dry-run` / `--plan` | Show what would happen, including which names the clean-up would change; change nothing |
 | `--dest DIR` | Build into this folder (single variant only) |
 | `--art LIST` / `--demo-art LIST` | Artwork order, e.g. `Covers,Screens,Titles` |
-| `--ffs` / `--pfs` / `--sfs` | Filename limits to enforce: 30 characters, or 106 for PFS and SFS |
+| `--ffs` / `--pfs` / `--sfs` / `--lnfs` | Filename limits to enforce: 30 characters for the original FFS, or 106 for PFS, SFS and FFS with long filenames (LNFS) |
 | `--detox` / `--no-detox` | Clean filenames with detox, or don't |
 | `--status` | Last run, what's queued, drive, schedule |
 | `--test-notify` | Send a test notification |
@@ -901,7 +903,7 @@ Run these directly only if you want one job done. Each works out which collectio
 | Script | Options |
 |---|---|
 | `merge.sh` | variant options, `-d DIR`, `--art LIST`, `--demo-art LIST`, `--only-missing`, `--refresh-artwork`, `--report-missing FILE`, `--why NAME`, `--a314`, `--custom`, `--debug` |
-| `sort.sh` | `-d DIR`, `--ffs`, `--pfs`, `--sfs`, `--skipchk`, `--skip-variant-sort`, `--detox`/`--no-detox`, `--custom` |
+| `sort.sh` | `-d DIR`, `--ffs`, `--pfs`, `--sfs`, `--lnfs`, `--skipchk`, `--skip-variant-sort`, `--detox`/`--no-detox`, `--custom` |
 | `extract.sh` | `-d DIR`, `-u` (unattended), `--exclude-tags LIST`, `--only-tags LIST`, `--jobs N`, `--debug` |
 | `update.sh` | `--dry-run` (what would be downloaded, and how much), `--check` (the same as `start.sh --check-server`) — the folders it mirrors are `MIRROR_DIRS` in `retroplay.conf`; `--help` lists them |
 | `quick.sh` | **deprecated** — it now runs `./start.sh --preview-new` and passes your options through. It will be removed in a later release |
@@ -927,8 +929,8 @@ takes the same lock a build does, so they cannot clash with a nightly run.
 ## For developers
 
 ```bash
-tests/run_tests.sh                    # 1044 tests, no network needed
-tests/option_matrix.sh                # 260 runs: every option of every script
+tests/run_tests.sh                    # 1054 tests, no network needed
+tests/option_matrix.sh                # 261 runs: every option of every script
 MATRIX_SECTIONS="1 2" tests/option_matrix.sh    # just some sections
 ```
 

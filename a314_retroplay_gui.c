@@ -113,8 +113,8 @@ void FreeDiskObject(struct DiskObject *icon);
 
 #include <string.h>
 
-#define APP_RELEASE  "0.9.10"
-const char versionTag[] = "$VER: A314RetroplayGUI 0.9.10 (31.12.2026)";
+#define APP_RELEASE  "0.9.11"
+const char versionTag[] = "$VER: A314RetroplayGUI 0.9.11 (1.1.2027)";
 
 /* Room for the ASL requester and a deep drawer walk. SAS/C and libnix read
    this; the icon asks for the same from Workbench. */
@@ -267,8 +267,8 @@ static const char *const vMirror[] = { "HD_Loaders/Games", "JST/Games", "WHDLoad
 static const char *const lMirror[] = { "HD Loaders", "JST", "Magazines", "Demos", "Games",
                                        "Betas", NULL };
 static const char *const vFs[] = { "pfs", "ffs", NULL };
-static const char *const lFs[] = { "PFS/SFS - long names (107)",
-                                   "FFS - short names (30)", NULL };
+static const char *const lFs[] = { "PFS/SFS/FFS - Long Filenames",
+                                   "Original FFS - 30 characters", NULL };
 static const char *const vOther[] = { "primary", "fallback", "no", NULL };
 static const char *const lOther[] = { "First, before the packs", "Last, after the packs", "Not now", NULL };
 static const char *const vArtSync[] = { "auto", "ask", "no", NULL };
@@ -335,7 +335,7 @@ static struct Setting settings[] = {
       "Each one is a complete collection of its own on the Pi's\ndrive. The artwork packs they need are fetched to match.\n(VARIANTS)",
       "aga ecs rtg aga-laced ecs-laced", vVariants, lVariants, 0, 0, 0, NULL, " ", 0 },
     { "FILESYSTEM", PG_COLL, K_CHOICE, "Amiga filesystem",
-      "What your games drive uses; in brackets: what the drive in\n\"Copy into\" has. PFS is made ready for long names, if you\nagree. SFS needs nothing. FFS: 30 characters. (FILESYSTEM)",
+      "What your games drive has; in brackets: what was found for\n\"Copy into\". Original FFS (DOS\\0 to 5): 30 characters. LNFS\nis FFS with long filenames (DOS\\7). (FILESYSTEM)",
       "pfs", vFs, lFs, 0, 0, 0, NULL, NULL, 0 },
     { "AMIGA_NAMES", PG_COLL, K_BOOL, "Make names Amiga-safe",
       "At the end of a run: accented letters lose their accents,\n# ? and \\ become _. - and + are kept. (AMIGA_NAMES)",
@@ -483,7 +483,7 @@ static const char *const taskEntries[] = {
 static const char *const variantEntries[] = { "As in settings", "AGA", "ECS", "RTG",
                                               "AGA laced", "ECS laced", NULL };
 static const char *const variantSuffix[]  = { NULL, "aga", "ecs", "rtg", "aga_laced", "ecs_laced" };
-static const char *const fsEntries[]    = { "As in settings", "PFS/SFS", "FFS", NULL };
+static const char *const fsEntries[]    = { "As in settings", "PFS/SFS/FFS long", "Original FFS", NULL };
 static const char *const detoxEntries[] = { "As in settings", "Use detox", "Don't use detox", NULL };
 static const char *const orderEntries[] = { "As in settings", "Screens, Covers, Titles",
                                             "Screens, Titles, Covers", "Covers, Screens, Titles",
@@ -3334,28 +3334,34 @@ static BOOL IsUnit(const char *name)
    because Workbench needs the two to match. */
 #define ICON_LEN 5                  /* ".info" */
 
-static void FindLimit(void)
+/* An empty file with a very long name, in dir: how much of it is kept? 0: it
+   could not be made. Not for a PFS drive that has not been looked at. */
+static int TryLongName(const char *dir)
 {
-    static char path[PATH_SIZE], probe[108], drive[64], line[LINE_SIZE];
+    static char path[PATH_SIZE], probe[108];
     struct FileInfoBlock *fib;
     BPTR f;
+    int n = 0;
+    CopyStr(probe, "whdsync_tries_how_long_a_name_may_be_", sizeof probe);
+    while (strlen(probe) < 106) AppendStr(probe, "x", sizeof probe);
+    if (!JoinPath(dir, probe, path, sizeof path) || !(f = Open((STRPTR)path, MODE_NEWFILE))) return 0;
+    Close(f);
+    f = Lock((STRPTR)path, ACCESS_READ);
+    fib = NewFib();
+    if (f && fib && Examine(f, fib) && strlen((const char *)fib->fib_FileName) >= 20)
+        n = (int)strlen((const char *)fib->fib_FileName);
+    if (f) UnLock(f);
+    FreeFib(fib);
+    DeleteFile((STRPTR)path);
+    return n;
+}
+
+static void FindLimit(void)
+{
+    static char drive[64], line[LINE_SIZE];
     cpLimit = 30;                                        /* what every Amiga drive can do */
     if (limitIs && DestDrive(drive, sizeof drive) && SameName(drive, limitDrive)) cpLimit = limitIs;
-    else {
-        /* An empty file with a very long name: how much of it is kept? */
-        CopyStr(probe, "whdsync_tries_how_long_a_name_may_be_", sizeof probe);
-        while (strlen(probe) < 106) AppendStr(probe, "x", sizeof probe);
-        if (JoinPath(T(strCopyDest), probe, path, sizeof path) && (f = Open((STRPTR)path, MODE_NEWFILE)) != 0) {
-            Close(f);
-            f = Lock((STRPTR)path, ACCESS_READ);
-            fib = NewFib();
-            if (f && fib && Examine(f, fib) && strlen((const char *)fib->fib_FileName) >= 20)
-                cpLimit = (int)strlen((const char *)fib->fib_FileName);
-            if (f) UnLock(f);
-            FreeFib(fib);
-            DeleteFile((STRPTR)path);
-        }
-    }
+    else if ((cpLimit = TryLongName(T(strCopyDest))) == 0) cpLimit = 30;
     if (cpLimit >= 100) return;
     CopyStr(line, "Names can have ", sizeof line);
     AppendNum(line, cpLimit, sizeof line);
@@ -5803,66 +5809,99 @@ static BOOL NamesMatter(int id)
     return pfs;
 }
 
-/* What kind of drive is it? Its mount data says; nothing is asked of the drive. */
-enum { FS_UNKNOWN, FS_PFS, FS_SFS, FS_FFS, FS_LONG };
+/* What kind of drive is it? Its mount data says, and the disk in it; nothing is
+   asked of the drive. FFS comes in two kinds: the original one (DOS\0 to DOS\5,
+   also as International and with a directory cache) keeps 30 characters of a
+   name; the Long Name File System, LNFS (DOS\6 and DOS\7, from OS 3.1.4), 107. */
+enum { FS_UNKNOWN, FS_PFS, FS_SFS, FS_FFS, FS_LNFS };
+#define TYPE_DOS 0x444F53
 static int KindOfType(ULONG t)
 {
     switch (t >> 8) {
     case 0x534653: return FS_SFS;                        /* SFS */
-    case 0x444F53: return (t & 255) < 6 ? FS_FFS : FS_LONG;     /* DOS; 6 and 7 are FFS with long names */
+    case TYPE_DOS:
+        t &= 255;
+        return t < 6 ? FS_FFS : t < 8 ? FS_LNFS : FS_UNKNOWN;
     case 0x504653: case 0x504453: case 0x414653:         /* PFS, PDS, AFS */
     case 0x6D7541: case 0x6D7550: return FS_PFS;         /* muAF, muPF */
     }
     return FS_UNKNOWN;
 }
 
+static ULONG fsType = 0;                     /* what FsKind() went by */
+static char keepsLong[64] = "";              /* an FFS drive that says 30, and was seen to keep more */
+
 static int FsKind(const char *drive)
 {
     struct MsgPort *port = DeviceProc((STRPTR)drive);
     struct RootNode *root = (struct RootNode *)((struct DosLibrary *)DOSBase)->dl_Root;
     struct DeviceNode *d;
-    ULONG type = 0;
+    ULONG mount = 0, disk = 0;
+    fsType = 0;
     if (!port || !root) return FS_UNKNOWN;
     Forbid();
     d = (struct DeviceNode *)BADDR(((struct DosInfo *)BADDR(root->rn_Info))->di_DevInfo);
-    for (; d && !type; d = (struct DeviceNode *)BADDR(d->dn_Next)) {
+    for (; d; d = (struct DeviceNode *)BADDR(d->dn_Next)) {
         struct FileSysStartupMsg *m;
         ULONG *env;
-        if (d->dn_Type != DLT_DEVICE || d->dn_Task != port || (ULONG)d->dn_Startup < 256) continue;
+        if (d->dn_Task != port) continue;
+        if (d->dn_Type == DLT_VOLUME) { disk = (ULONG)((struct DeviceList *)d)->dl_DiskType; continue; }
+        if (d->dn_Type != DLT_DEVICE || mount || (ULONG)d->dn_Startup < 256) continue;
         m = (struct FileSysStartupMsg *)BADDR(d->dn_Startup);
         if (!TypeOfMem(m)) continue;
         env = (ULONG *)BADDR(m->fssm_Environ);
-        if (env && TypeOfMem(env) && env[0] >= DE_DOSTYPE && env[0] < 64) type = env[DE_DOSTYPE];
+        if (env && TypeOfMem(env) && env[0] >= DE_DOSTYPE && env[0] < 64) mount = env[DE_DOSTYPE];
     }
     Permit();
-    return KindOfType(type);
+    /* FFS goes by how the disk was formatted, whatever the mount data says */
+    if (mount >> 8 == TYPE_DOS && disk >> 8 == TYPE_DOS && (disk & 255)) mount = disk;
+    fsType = mount;
+    if (KindOfType(mount) == FS_FFS && SameName(drive, keepsLong)) return FS_LNFS;
+    return KindOfType(mount);
 }
 
 /* The drive of "Copy into", and what it means for the setting "Amiga
    filesystem": beside that setting, and under "Copy into". */
 static int destKind = FS_UNKNOWN;
 static char destNote[90] = "", fsLabel[32] = "Amiga filesystem";
-static const char *const kindName[] = { "", " (PFS)", " (SFS)", " (FFS)", " (FFS)" };
+static const char *const kindName[] = { "", " (PFS)", " (SFS)", " (FFS)", " (LNFS)" };
+#define LONG_ONES "PFS/SFS/FFS - Long Filenames"
 
 static BOOL ShortNames(void) { return (cyFsSetting && V(cyFsSetting) == 1) ? TRUE : FALSE; }
+
+/* " (DOS\3)" */
+static void AddDosType(char *s, int size)
+{
+    if (fsType >> 8 != TYPE_DOS) return;
+    AppendStr(s, " (DOS\\", size);
+    AppendNum(s, (long)(fsType & 255), size);
+    AppendStr(s, ")", size);
+}
 
 static void RefreshDest(void)
 {
     static char drive[64];
-    const char *t;
     destKind = FS_UNKNOWN;
     if (!DestDrive(drive, sizeof drive)) CopyStr(destNote, "Which filesystem the drive has will be shown here.", sizeof destNote);
     else {
+#define NOTE(s) AppendStr(destNote, s, sizeof destNote)
         CopyStr(destNote, drive, sizeof destNote);
-        if (!NameThere(drive)) t = " is not there.";
+        if (!NameThere(drive)) NOTE(" is not there.");
         else switch (destKind = FsKind(drive)) {
-        case FS_PFS:  t = ShortNames() ? " is PFS. On Set-up, choose PFS/SFS." : " is PFS. A copy first checks that it allows long names."; break;
-        case FS_SFS:  t = ShortNames() ? " is SFS. On Set-up, choose PFS/SFS." : " is SFS. Long names are fine: nothing to do."; break;
-        case FS_LONG: t = ShortNames() ? " is FFS with long names. Choose PFS/SFS." : " is FFS with long names: nothing to do."; break;
-        case FS_FFS:  t = ShortNames() ? " is FFS, and the setting fits." : " is FFS: 30 characters. On Set-up, choose FFS."; break;
-        default:      t = " has a filesystem this program doesn't know."; break;
+        case FS_PFS: NOTE(ShortNames() ? " is PFS. On Set-up, choose Long Filenames." : " is PFS. A copy first checks that it allows long names."); break;
+        case FS_SFS: NOTE(ShortNames() ? " is SFS. On Set-up, choose Long Filenames." : " is SFS. Long names are fine: nothing to do."); break;
+        case FS_LNFS:
+            NOTE(" is long-name FFS");
+            AddDosType(destNote, sizeof destNote);
+            NOTE(ShortNames() ? ". Set-up: Long Filenames." : ": nothing to do.");
+            break;
+        case FS_FFS:
+            NOTE(" is original FFS");
+            AddDosType(destNote, sizeof destNote);
+            NOTE(ShortNames() ? ": the setting fits." : ". Set-up: Original FFS.");
+            break;
+        default: NOTE(" has a filesystem this program doesn't know."); break;
         }
-        AppendStr(destNote, t, sizeof destNote);
     }
     CopyStr(fsLabel, "Amiga filesystem", sizeof fsLabel);
     AppendStr(fsLabel, kindName[destKind], sizeof fsLabel);
@@ -5875,16 +5914,21 @@ static BOOL AskKind(int id, BOOL ffs)
 {
     static char text[LINE_SIZE];
     long r;
+#define SAY(s) AppendStr(text, s, sizeof text)
     CopyStr(text, namesDrive, sizeof text);
-    if (ffs) AppendStr(text, " is an FFS drive, which keeps 30 characters of a\nname. \"Amiga filesystem\" is set to PFS/SFS, for long\n"
-                             "names.\n\nSet it to FFS? Then the next build makes names that fit.", sizeof text);
-    else {
-        AppendStr(text, destKind == FS_PFS ? " is a PFS drive" : destKind == FS_SFS ? " is an SFS drive" : " is an FFS drive for long names", sizeof text);
-        AppendStr(text, ", which can have long names.\n\"Amiga filesystem\" is set to FFS, which cuts them to 30\n"
-                        "characters.\n\nSet it to PFS/SFS? The next build then keeps the names\nwhole.", sizeof text);
+    if (ffs) {
+        SAY(" has the original FFS");
+        AddDosType(text, sizeof text);
+        SAY(", which keeps\n30 characters of a name. \"Amiga filesystem\" is set to\n" LONG_ONES ".\n\n"
+            "Set it to Original FFS? The next build then makes names\nthat fit.");
+    } else {
+        SAY(destKind == FS_PFS ? " is a PFS drive" : destKind == FS_SFS ? " is an SFS drive" : " has FFS with long filenames");
+        AddDosType(text, sizeof text);
+        SAY(", so\nit can have long names. \"Amiga filesystem\" is set to\nOriginal FFS, which cuts them to 30 characters.\n\n"
+            "Set it to " LONG_ONES "? The next\nbuild then keeps the names whole.");
     }
-    r = Ask(id ? (ffs ? "_Set it to FFS|_Go on|_Cancel" : "_Set it to PFS/SFS|_Go on|_Cancel")
-               : (ffs ? "_Set it to FFS|_Leave it" : "_Set it to PFS/SFS|_Leave it"), text);
+    r = Ask(id ? (ffs ? "Original _FFS|_Go on|_Cancel" : "_Long Filenames|_Go on|_Cancel")
+               : (ffs ? "Original _FFS|_Leave it" : "_Set to Long Filenames|_Leave it"), text);
     if (id && r == 0) { SetStatus("Cancelled. Nothing was changed."); return FALSE; }
     if (r == 1) {
         SetV(cyFsSetting, ffs ? 1 : 0);
@@ -5895,6 +5939,17 @@ static BOOL AskKind(int id, BOOL ffs)
     return TRUE;
 }
 
+/* Before saying that a drive keeps only 30 characters: does it? What it was
+   formatted as is not always to be seen, and the disks an emulator makes of a
+   folder say DOS\1 but have no such limit. */
+static void MakeSure(void)
+{
+    if (destKind != FS_FFS || SameName(namesDrive, kindDone)) return;
+    if (TryLongName(Exists(T(strCopyDest)) ? T(strCopyDest) : namesDrive) < 100) return;
+    CopyStr(keepsLong, namesDrive, sizeof keepsLong);
+    RefreshDest();
+}
+
 /* Before games are copied, and when the filesystem or the drawer for them is
    chosen. FALSE: it is being asked first, and id follows by itself. */
 static BOOL NamesReady(int id)
@@ -5903,6 +5958,7 @@ static BOOL NamesReady(int id)
     if (runState != 0 || !DestDrive(namesDrive, sizeof namesDrive) || !NameThere(namesDrive)) return TRUE;
     if (id == ID_START && (!V(chkCopyAfter) || (advanced && !(TB(V(rdTask)) & MASK_COPY)))) return TRUE;
     RefreshDest();
+    if (!ShortNames()) MakeSure();
     ffs = destKind == FS_FFS ? TRUE : FALSE;
     if (destKind != FS_UNKNOWN && cyFsSetting && ffs != ShortNames() && !SameName(namesDrive, kindDone)
         && !(id == ID_START && advanced && (TB(V(rdTask)) & MASK_FS) && V(cyFs))          /* set for this run */
@@ -5918,24 +5974,26 @@ static BOOL NamesReady(int id)
 /* The button on the Tools page: always asks */
 static void CheckNames(void)
 {
-    if (!v36) { Ask("_OK", "The command for this, setfnsize, needs Kickstart 2.04\nor newer."); return; }
     if (!DestDrive(namesDrive, sizeof namesDrive)) {
         Ask("_OK", "Choose the drawer for the games first, beside\n\"Copy into\" on the Copy page.");
         return;
     }
     if (!NameThere(namesDrive)) { Ask("_OK", "The drive in \"Copy into\" is not there."); return; }
-    switch (FsKind(namesDrive)) {
+    RefreshDest();
+    if (destKind == FS_FFS) { kindDone[0] = 0; MakeSure(); }
+    switch (destKind) {
     case FS_SFS:
         Ask("_OK", "This is an SFS drive. It takes long names as it is, so\nthere is nothing to do. (setfnsize is only for PFS.)");
         return;
-    case FS_LONG:
-        Ask("_OK", "This FFS drive was made for long names, so there is\nnothing to do. (setfnsize is only for PFS.)");
+    case FS_LNFS:
+        Ask("_OK", "This drive has FFS with long filenames (LNFS). It takes\nlong names as it is, so there is nothing to do.\n(setfnsize is only for PFS.)");
         return;
     case FS_FFS:
-        if (ShortNames()) Ask("_OK", "This is an FFS drive: it keeps 30 characters of a name.\n\"Amiga filesystem\" is set to FFS, so the names will fit.");
-        else { destKind = FS_FFS; AskKind(0, TRUE); }
+        if (ShortNames()) Ask("_OK", "This drive has the original FFS: it keeps 30 characters\nof a name. \"Amiga filesystem\" is set to Original FFS, so\nthe names will fit.");
+        else AskKind(0, TRUE);
         return;
     }
+    if (!v36) { Ask("_OK", "The command for this, setfnsize, needs Kickstart 2.04\nor newer."); return; }
     namesThen = 0;
     if (page != P_OUT) GoPage(P_OUT);
     StartNames(N_ASK);
@@ -6006,9 +6064,10 @@ static void NamesNext(BOOL late)
         return;
     }
     if (namesNo) AppendStr(text, "\nis not a PFS drive, so setfnsize can't be used on it.\n\n"
-                                 "SFS: nothing to do. It takes long names as it is.\n"
-                                 "FFS: it cuts names off after 30 characters. Set \"Amiga\n"
-                                 "filesystem\" on the Set-up page to FFS, and build again.", sizeof text);
+                                 "SFS, and FFS with long filenames: nothing to do.\n"
+                                 "Original FFS: it cuts names off after 30 characters. Set\n"
+                                 "\"Amiga filesystem\" on the Set-up page to Original FFS,\n"
+                                 "and build again.", sizeof text);
     else if (namesStep != N_ASK) AppendStr(text, " still does not take long names.\nWhat setfnsize said is on the Output page.", sizeof text);
     else AppendStr(text, late ? ": setfnsize did not answer.\n" : ": setfnsize did not say how long names may be.\nWhat it said is on the Output page.\n", sizeof text);
     if (!namesNo) AppendStr(text, "\nIf its filename size is not 107, copying games with long\nnames could corrupt the drive.", sizeof text);
@@ -6598,16 +6657,21 @@ static const char *const helpText[] = {
     "",
     "\1The filesystem of your games drive",
     "Set-up page, \"Amiga filesystem\":",
-    "PFS/SFS       Names up to 106 characters.",
-    "FFS           Names are cut to 30 characters, so that the",
-    "              games still work.",
+    "PFS/SFS/FFS - Long Filenames",
+    "  Names up to 106 characters. For PFS, SFS, and FFS with",
+    "  long filenames (LNFS, DOS\\6 and DOS\\7, from OS 3.1.4).",
+    "Original FFS - 30 characters",
+    "  For the FFS of old: DOS\\0 to DOS\\5, International and",
+    "  Directory Cache too. Names are cut to 30 characters, so",
+    "  that the games still work.",
     "It is used when a collection is built: press Start after",
     "changing it. In brackets behind it, and on the Copy page:",
     "what the drive in \"Copy into\" has. If the two don't go",
     "together, this window says so, and offers to change it.",
     "",
     "\1Long names on a PFS drive",
-    "SFS takes long names as it is: nothing to do.",
+    "SFS and FFS with long filenames take long names as they",
+    "are: nothing to do.",
     "Some games have file names of more than 31 characters. A",
     "PFS drive has to be told once to allow them, or copying",
     "them could corrupt it. This window checks that before it",
@@ -6937,7 +7001,7 @@ static void BuildUI(void)
     AddButton(PB(P_TOOLS), 2, "Mount Pi", ID_MOUNT, mountHelp);
     for (i = 0; tools[i].label; i++) AddButton(PB(P_TOOLS), 2, tools[i].label, ID_TOOL + i, tools[i].help);
     AddButton(PB(P_TOOLS), 2, "Check name length", ID_NAMES,
-        "Does the drive in \"Copy into\" take long names? If not,\noffers to change that. Only a PFS drive needs it: SFS\ntakes long names as it is. (setfnsize)");
+        "Does the drive in \"Copy into\" take long names? If not,\noffers to change that. Only a PFS drive needs it: SFS\nand FFS with long filenames do as they are. (setfnsize)");
     AddButton(PB(P_TOOLS), 2, "Save this output", ID_LOG,
         "Writes the Output page to " N_OUTPUT "\nin this program's folder - useful when asking for help.");
 

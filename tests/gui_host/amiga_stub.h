@@ -56,7 +56,7 @@ struct Process { struct Task pr_Task; struct MsgPort pr_MsgPort; BPTR pr_CLI; AP
 struct DosLibrary { struct Library dl_lib; APTR dl_Root; };
 struct RootNode { BPTR rn_TaskArray; BPTR rn_Info; };
 struct DosInfo { BPTR di_McName; BPTR di_DevInfo; };
-struct DeviceList { BPTR dl_Next; LONG dl_Type; struct MsgPort *dl_Task; BPTR dl_Name; };
+struct DeviceList { BPTR dl_Next; LONG dl_Type; struct MsgPort *dl_Task; BPTR dl_Name; LONG dl_DiskType; };
 #define DLT_DEVICE 0
 #define DLT_DIRECTORY 1
 struct DeviceNode { BPTR dn_Next; LONG dn_Type; struct MsgPort *dn_Task; BPTR dn_Name; BPTR dn_Startup; };

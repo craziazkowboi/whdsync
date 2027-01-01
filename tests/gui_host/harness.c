@@ -34,14 +34,21 @@ static ULONG fsEnv[8][20]; static struct FileSysStartupMsg fsMsg[8]; static int 
 static void fsdrive(const char *name, ULONG type) {
     drive(name); fsEnv[nFs][0] = 16; fsEnv[nFs][16] = type; fsMsg[nFs].fssm_Environ = MKBADDR(fsEnv[nFs]); lastDrive->dn_Startup = MKBADDR(&fsMsg[nFs]); nFs++;
 }
+/* ...and the disk in it, formatted as type */
+static void disk(const char *name, ULONG type) { struct MsgPort *p = lastDrive->dn_Task; drive(name); lastDrive->dn_Task = p; lastDrive->dn_Type = DLT_VOLUME; ((struct DeviceList *)lastDrive)->dl_DiskType = type; }
 static struct MsgPort *portOf(const char *n) {
     struct DeviceNode *d; for (d = (struct DeviceNode *)BADDR(info.di_DevInfo); d; d = (struct DeviceNode *)BADDR(d->dn_Next)) { char *b = (char *)BADDR(d->dn_Name); if (!strncmp(n, b + 1, b[0]) && n[(int)b[0]] == ':') return d->dn_Task; } return NULL;
 }
+static int cutNames = 0;     /* FF: is a real original FFS drive, which keeps 30 */
 static void mapname(const char *in, char *out) {
     if (!strncmp(in, "PROGDIR:", 8)) sprintf(out, "./%s", in + 8);
     else if (!strncmp(in, "Short:", 6)) {       /* a drive that cuts names off after 31 */
         int n = 0; char *o = out + 6; strcpy(out, "Short:");
         for (in += 6; *in; in++) { if (*in == '/') n = 0; else if (++n > 31) continue; *o++ = *in; }
+        *o = 0;
+    } else if (cutNames && !strncmp(in, "FF:", 3)) {
+        int n = 0; char *o = out + 3; strcpy(out, "FF:");
+        for (in += 3; *in; in++) { if (*in == '/') n = 0; else if (++n > cutNames) continue; *o++ = *in; }
         *o = 0;
     } else strcpy(out, in);
 }
@@ -497,7 +504,7 @@ int main(int argc, char **argv) {
     namesDone[0] = 0; askUnseen = 0; DoAction(ID_COPY); out("maximum filename size is now 32\n"); n = started; over();
     check("Cancel: nothing is set, nothing is copied", started == n && runState == 0 && strstr(statusText, "Cancelled") && !namesDone[0]);
     askUnseen = 1; CheckNames(); check("the button on the Tools page asks at any time", runState == 1 && runKind == RUN_NAMES); out("Command not supported by this device\n"); n = started; over();
-    check("not a PFS3 drive: explained, nothing is set", started == n && runState == 0 && ask("not a PFS drive") && ask("SFS: nothing to do"));
+    check("not a PFS3 drive: explained, nothing is set", started == n && runState == 0 && ask("not a PFS drive") && ask("long filenames: nothing to do"));
     CheckNames(); out("setfnsize: Unknown command\n"); over();
     check("no setfnsize on this Amiga: a warning, where to get it, and to take only that", runState == 0 && ask("could corrupt the drive") && ask("www.aminet.net") && ask("https://aminet.net/disk/misc/PFS3_53.lha") && ask("Copy ONLY setfnsize"));
     askUnseen = 0; namesDone[0] = 0; DoAction(ID_COPY); out("setfnsize: Unbekannter Befehl\n"); n = started; over();
@@ -514,13 +521,23 @@ int main(int argc, char **argv) {
     SetV(cyFsSetting, 0); put(strCopyDest, "SF:Games"); OnChange(strCopyDest); askText = NULL;
     check("SFS: shown under \"Copy into\" and beside the setting; nothing to do, setfnsize is not asked", NamesReady(ID_COPY) && started == n && !askText && strstr(destNote, "SF: is SFS. Long names are fine") && !strcmp(cyFsSetting->label, "Amiga filesystem (SFS)") && txDest->label == destNote);
     CheckNames(); check("...the button on the Tools page says so", ask("SFS drive") && ask("only for PFS") && started == n);
-    put(strCopyDest, "LF:"); OnChange(strCopyDest); askText = NULL; check("FFS with long names: the same", NamesReady(ID_COPY) && started == n && !askText && strstr(destNote, "with long names: nothing to do"));
-    put(strCopyDest, "FF:Games"); OnChange(strCopyDest); askUnseen = 2; check("FFS, but names for PFS/SFS: it says so, and asks", NamesReady(ID_COPY) && ask("FF: is an FFS drive") && ask("Set it to FFS") && V(cyFsSetting) == 0 && started == n && strstr(destNote, "On Set-up, choose FFS"));
+    /* FFS: DOS\\0 to DOS\\5 is the original one, DOS\\6 and DOS\\7 the one with long filenames */
+    { ULONG t; for (t = bad = 0; t < 10; t++) if (KindOfType(0x444F5300 + t) != (t < 6 ? FS_FFS : t < 8 ? FS_LNFS : FS_UNKNOWN)) bad++; check("DOS\\0 to 5: original FFS; DOS\\6 and 7: long filenames; others: not known", bad == 0); bad = 0; }
+    put(strCopyDest, "LF:"); OnChange(strCopyDest); askText = NULL; check("FFS with long filenames (DOS\\7): nothing to do either", NamesReady(ID_COPY) && started == n && !askText && !strcmp(destNote, "LF: is long-name FFS (DOS\\7): nothing to do.") && !strcmp(cyFsSetting->label, "Amiga filesystem (LNFS)"));
+    CheckNames(); check("...the button says so", ask("FFS with long filenames (LNFS)") && started == n);
+    fsdrive("M1", 0x444F5303); disk("Long", 0x444F5307); put(strCopyDest, "M1:"); OnChange(strCopyDest); check("mounted as DOS\\3, formatted with long filenames: the disk counts", destKind == FS_LNFS && strstr(destNote, "DOS\\7"));
+    fsdrive("M2", 0x444F5307); disk("Short", 0x444F5301); put(strCopyDest, "M2:"); OnChange(strCopyDest); check("...and the other way round", destKind == FS_FFS && strstr(destNote, "is original FFS (DOS\\1)"));
+    /* (this test's own disk keeps long names: cutNames makes it an original FFS) */
+    SetV(cyFsSetting, 1); put(strCopyDest, "LF:"); OnChange(strCopyDest); askUnseen = 1; askText = NULL; check("long filenames, but names for the original FFS: offers the other", NamesReady(ID_COPY) && ask("LF: has FFS with long filenames (DOS\\7)") && ask("PFS/SFS/FFS - Long Filenames") && V(cyFsSetting) == 0 && started == n);
+    mkdir("FF:Games", 0755); put(strCopyDest, "FF:Games"); OnChange(strCopyDest); askText = NULL; check("a disk that says DOS\\3, but keeps long names all the same: tried out, and no question", NamesReady(ID_COPY) && !askText && destKind == FS_LNFS && started == n && rmdir("FF:Games") == 0);
+    keepsLong[0] = 0; cutNames = 30; mkdir("FF:Games", 0755);
+    OnChange(strCopyDest); askUnseen = 2; check("original FFS, but long names: it says so, and asks", NamesReady(ID_COPY) && ask("FF: has the original FFS (DOS\\3)") && ask("Set it to Original FFS") && V(cyFsSetting) == 0 && started == n && strstr(destNote, "Set-up: Original FFS"));
     askText = NULL; check("...\"Go on\": not again for this drive", NamesReady(ID_COPY) && !askText);
     kindDone[0] = 0; askUnseen = 0; check("...Cancel: no copy", !NamesReady(ID_COPY) && !kindDone[0]);
     askUnseen = 1; check("...yes: the setting is changed, and the note fits", NamesReady(ID_COPY) && V(cyFsSetting) == 1 && AnySettingChanged() && strstr(destNote, "the setting fits") && started == n);
+    CheckNames(); check("...the button then says it is right", ask("the names will fit")); cutNames = 0; check("trying it out leaves nothing behind", rmdir("FF:Games") == 0);
     put(strCopyDest, "PF:"); OnChange(strCopyDest); askUnseen = 1; askText = NULL;
-    check("PFS, but names for FFS: offers PFS/SFS, and then looks at the length of names", !NamesReady(ID_COPY) && ask("PF: is a PFS drive") && V(cyFsSetting) == 0 && started == n + 1 && !strcmp(cur->cmd, "setfnsize PF:"));
+    check("PFS, but names for the original FFS: offers long ones, and then looks at the length of names", !NamesReady(ID_COPY) && ask("PF: is a PFS drive") && V(cyFsSetting) == 0 && started == n + 1 && !strcmp(cur->cmd, "setfnsize PF:"));
     out("maximum filename size is now 107\n"); over(); if (runState == 1) over(); n = started;
     put(strCopyDest, "PF:New"); check("PFS: said under \"Copy into\"", (OnChange(strCopyDest), strstr(destNote, "PF: is PFS. A copy first checks")) && !strcmp(cyFsSetting->label, "Amiga filesystem (PFS)"));
     put(strCopyDest, "NN:"); OnChange(strCopyDest); check("a drive that is not there", strstr(destNote, "is not there") && !strcmp(cyFsSetting->label, "Amiga filesystem"));

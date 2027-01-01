@@ -205,7 +205,7 @@ for v in --aga --ecs --rtg --aga-laced --ecs-laced "--set CD32" "--set art" --cu
   tt "0" "merge.sh $v" ./merge.sh $v -d x1 --art Covers,Screens,Titles
 done
 tt "0" "merge.sh --a314 --only-missing --debug" ./merge.sh --aga --a314 --only-missing --debug -d x1
-for o in "" --ffs --pfs --sfs --skipchk --no-detox --skip-variant-sort --custom "--ffs --skipchk --skip-variant-sort"; do
+for o in "" --ffs --pfs --sfs --lnfs --skipchk --no-detox --skip-variant-sort --custom "--ffs --skipchk --skip-variant-sort"; do
   # shellcheck disable=SC2086
   tt "0" "sort.sh $o" ./sort.sh -d x1 $o
 done

@@ -1385,9 +1385,20 @@ check "--tidy-install: what is not a script goes one folder up" \
 # --- SFS ---
 sfs() { bash -c "SCRIPT_DIR=$ROOT; . $ROOT/lib.sh; rp_load_config >/dev/null 2>&1; RP_FILESYSTEM=$1; $2" 2>&1; }
 check "FILESYSTEM=sfs: no reminder about setfnsize, and no reason to build again" \
-  '[ -z "$(sfs sfs rp_pfs_reminder)" ] && sfs pfs rp_pfs_reminder | grep -q "SFS: nothing to do" && [ "$(sfs sfs rp_config_fingerprint)" = "$(sfs pfs rp_config_fingerprint)" ] && [ "$(sfs ffs rp_config_fingerprint)" != "$(sfs pfs rp_config_fingerprint)" ]'
+  '[ -z "$(sfs sfs rp_pfs_reminder)" ] && sfs pfs rp_pfs_reminder | grep -q "SFS and long-name FFS: nothing to do" && [ "$(sfs sfs rp_config_fingerprint)" = "$(sfs pfs rp_config_fingerprint)" ] && [ "$(sfs ffs rp_config_fingerprint)" != "$(sfs pfs rp_config_fingerprint)" ]'
+check "FILESYSTEM=lnfs, FFS with long filenames (DOS\\7): the same" \
+  '[ -z "$(sfs lnfs rp_pfs_reminder)" ] && sfs pfs rp_pfs_reminder | grep -qF "(LNFS, DOS\7)" && [ "$(sfs lnfs rp_config_fingerprint)" = "$(sfs pfs rp_config_fingerprint)" ]'
+for _v in lnfs:lnfs LNFS:lnfs ffs-long:lnfs sfs:sfs pfs/sfs/ffs:pfs FFS:ffs nonsense:pfs; do
+  printf 'FILESYSTEM="%s"\n' "${_v%%:*}" > "$T/fs.conf"
+  check "FILESYSTEM=\"${_v%%:*}\" is ${_v##*:}" '[ "$(bash -c "SCRIPT_DIR=$ROOT; . $ROOT/lib.sh; RP_CONF_FILE=$T/fs.conf; rp_load_config >/dev/null 2>&1; echo \$RP_FILESYSTEM")" = "${_v##*:}" ]'
+done
+for o in lnfs ffs; do mkdir -p "$T/sfs/WHDLoad"; ( cd "$ROOT" && RP_CHILD=1 ./sort.sh --$o --dest "$T/sfs" --called-from-all ) > "$T/$o.log" 2>&1; done
+check "sort.sh --lnfs: long filenames; --ffs: the original FFS" 'grep -q "compliant (PFS/SFS/FFS long filenames)" "$T/lnfs.log" && grep -q "compliant (original FFS)" "$T/ffs.log" && grep -q "^FFS_LIMIT=30" "$ROOT/sort.sh"'
 mkdir -p "$T/sfs/WHDLoad"; ( cd "$ROOT" && RP_CHILD=1 ./sort.sh --sfs --dest "$T/sfs" --called-from-all ) > "$T/sfs.log" 2>&1
-check "sort.sh --sfs: the same limit as PFS" 'grep -q "compliant (PFS/SFS)" "$T/sfs.log" && grep -q "^PFS_LIMIT=106" "$ROOT/sort.sh"'
+mkdir -p "$T/sfs/WHDLoad"; ( cd "$ROOT" && RP_CHILD=1 ./sort.sh --color always --dest "$T/sfs" --called-from-all ) > "$T/sortcol.log" 2>&1; st=$?
+( cd "$ROOT" && RP_CHILD=1 ./sort.sh --wrong ) > "$T/sortwrong.log" 2>&1; st2=$?
+check "sort.sh: --color always is taken, and an unknown option is named" '[ "$st" -eq 0 ] && [ "$st2" -eq 4 ] && grep -q "Unknown option: --wrong" "$T/sortwrong.log" && ! grep -q "stopped at line" "$T/sortwrong.log"'
+check "sort.sh --sfs: the same limit as PFS" 'grep -q "compliant (PFS/SFS/FFS long filenames)" "$T/sfs.log" && grep -q "^PFS_LIMIT=106" "$ROOT/sort.sh"'
 
 AP="$T/artprio"; setup mkdir -p "$AP"
 cp "$ROOT"/*.sh "$REPO"/*.py "$AP/"
@@ -3329,7 +3340,7 @@ if command -v cc >/dev/null 2>&1; then
     grep FAIL "$T/gh_own.log" | sed 's/^/      /'
     gh_at "$OP" names names
     check "PFS: setfnsize is asked before a copy, set to 107 only on a yes, and missed with a warning" \
-      '[ "$(grep -c PASS "$T/gh_names.log")" -eq 36 ] && ! grep -q FAIL "$T/gh_names.log"'
+      '[ "$(grep -c PASS "$T/gh_names.log")" -eq 44 ] && ! grep -q FAIL "$T/gh_names.log"'
     grep FAIL "$T/gh_names.log" | sed 's/^/      /'
     # whdsync itself: put on a Pi that has none, and kept up to date, here and there
     GS="$T/guisuite"; setup mkdir -p "$GS/PI0:"; gh_at "$GS" suite suite

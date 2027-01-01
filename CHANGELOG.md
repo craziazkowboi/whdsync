@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.9.11 - 2027-01-01
+
+### Added
+- **FFS with long filenames** (the Long Name File System, `DOS\7`, and `DOS\6`).
+  "Amiga filesystem" now offers "PFS/SFS/FFS - Long Filenames", for names of up
+  to 106 characters, and "Original FFS - 30 characters", for `DOS\0` to `DOS\5`
+  (International and Directory Cache too).
+- The Amiga program tells the two kinds of FFS apart, and shows which one the
+  drive in "Copy into" has, with its DOS type. It goes by how the disk was
+  formatted, as well as by how the drive is mounted. Before it says that a drive
+  only keeps 30 characters, it tries that out with an empty file, which it
+  removes again.
+- In retroplay.conf, `FILESYSTEM="lnfs"`, and `--lnfs` for `start.sh`, `all.sh`
+  and `sort.sh`: the same names as `pfs`, without the reminder about
+  `setfnsize`. Your present setting goes on working, and changing between `pfs`,
+  `sfs` and `lnfs` builds nothing again.
+
+### Fixed
+- `sort.sh --color always` (and `--color never`) stopped with an error, and a
+  mistyped option of `sort.sh` was answered with a line number instead of its
+  name.
+
 ## 0.9.10 - 2026-12-31
 
 ### Added
